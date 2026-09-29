@@ -216,3 +216,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Price watcher local state
+history.db
+watch.log
+watchlist.backup.yaml

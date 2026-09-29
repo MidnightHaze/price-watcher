@@ -1,2 +1,105 @@
-# price-watcher
-price watching app
+# Pokémon price and restock watcher
+
+Checks a list of product pages at Toys R Us SA, Toy Kingdom and EKD Online,
+keeps a price history in `history.db`, and sends a phone alert (ntfy) or an
+email only when something changes: back in stock, pre-order opens, or the
+price hits your target.
+
+## Two ways to watch
+
+- **items**: specific product pages, with an optional target price.
+- **searches**: a whole shop, scanned for every Pokémon 30th anniversary
+  listing, including out-of-stock ones. You get an alert when a new listing
+  appears, when something comes back in stock, or when a pre-order opens. The
+  first scan of each shop only records what's there. Change `search_defaults`
+  in `watchlist.yaml` to watch for something other than the 30th anniversary.
+
+## Shops
+
+| Shop | Platform | How it's read |
+|---|---|---|
+| Aniware (sealed), Geekstop | Shopify | whole collection as JSON |
+| Big Bang Shop, Level Up, Vitika Imports | Shopify | Shopify's search (10 results per query, so several queries) |
+| Toy Kingdom | Shopify, JSON blocked | category pages, then each product page |
+| Toys R Us SA | Magento | category pages, then each product page (price meta tag and stock label) |
+| EKD Online, Geek Zone, The Geek Home, Poke Store, Rocket Grunt TCG | WooCommerce | WooCommerce Store API search |
+| Wizards Books and Games | WooCommerce, API returns nothing | normal search page, then each product page |
+| Anything else | | schema.org product data, then price meta tags, then Playwright if installed |
+
+Single cards, Funko Pops and reserved listings ("Only for Emily") are
+filtered out by `exclude` and `min_price`.
+
+## The GUI
+
+Double-click `run_gui.bat` (or run `python gui.py`) and it opens in your
+browser at http://127.0.0.1:8765. Only your PC can reach it.
+
+- **Products**: everything tracked, with price, landed rand cost for US items,
+  lowest price seen and stock. Click a row for its price history.
+- **Compare**: the same product across SA and US shops, cheapest first, and the
+  comparison groups you can edit.
+- **My items**: paste a product link, press *Test this link* to see what the
+  watcher reads, then add it with an alert price.
+- **Shops**: add a new shop. *Detect platform* works out how to read it, and
+  *Test search* shows what it would find before you save.
+- **Settings**: ntfy topic, email, match rules, import costs.
+- **Check everything now** runs a full check without waiting for the schedule.
+
+The GUI saves to `watchlist.yaml`. The first save keeps your original file as
+`watchlist.backup.yaml`, because the GUI rewrites the file without its comments.
+The scheduled task keeps running on its own, whether the GUI is open or not.
+
+## Importing from the US
+
+Target, GameStop and Pokémon Center items are priced in USD. The watcher
+converts them to a rough landed cost in rand: live exchange rate plus card
+fee, forwarding cost, SARS duty, and 15% VAT on (value + 10% + duty). Set the
+numbers under `import:` in `watchlist.yaml` from your forwarder's quotes.
+
+`compare:` groups the same product across all shops. You get an alert when an
+in-stock US item lands at least `alert_margin_pct` cheaper than the best South
+African price. To see the whole table: `python watch.py --compare`.
+
+None of these US shops ship to South Africa, so you need a US forwarding
+address. Pokémon Center blocks scripts (it needs Playwright, and may still
+block it) and reportedly cancels orders sent to forwarders. GameStop marks
+some drops as in-store only, and the watcher treats those as not buyable.
+
+## Setup (Windows, one time)
+
+1. Install Python 3.10 or newer from python.org (tick "Add python.exe to PATH").
+2. In this folder, open PowerShell and run:
+   ```
+   python -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt
+   ```
+3. Install the **ntfy** app on your phone and subscribe to a topic name only
+   you know. Put the same name under `ntfy: topic:` in `watchlist.yaml`.
+4. Check alerts work: `.venv\Scripts\python watch.py --test-alert`
+5. Check a product parses: `.venv\Scripts\python watch.py --test <url>`
+   and a shop search: `.venv\Scripts\python watch.py --search "geek zone"`
+6. Schedule it every 2 hours:
+   `powershell -ExecutionPolicy Bypass -File .\install_task.ps1`
+   (add `-Hours 1` for hourly).
+
+## Everyday use
+
+- Add products by pasting URLs into `watchlist.yaml`.
+- `python watch.py` runs one check now. Output also goes to `watch.log`.
+- `python watch.py --history <url>` shows every price and stock change seen,
+  plus the lowest and highest price, which helps spot fake "sales".
+
+## Email instead of (or as well as) ntfy
+
+Create a Gmail app password (Google Account > Security > 2-Step Verification >
+App passwords), then in PowerShell:
+```
+setx WATCHER_GMAIL_APP_PASSWORD "abcd efgh ijkl mnop"
+```
+and set `email: enabled: true` with your address in `watchlist.yaml`.
+
+## If a shop's page stops parsing
+
+Run `--test <url>`. If price comes back `?`, try `--test <url> --adapter browser`
+after `pip install playwright` and `playwright install chromium`. If that works,
+add `adapter: browser` to that item in the watchlist.

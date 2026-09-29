@@ -1,0 +1,194 @@
+# Price watcher settings and watchlist.
+# After editing, check one product with:  python watch.py --test <url>
+
+ntfy:
+  # Pick a hard-to-guess topic name (anyone who knows it can read it),
+  # then subscribe to the same topic in the ntfy app on your phone.
+  topic: riv-pokemon-watch-CHANGE-ME
+  # server: https://ntfy.sh
+
+email:
+  enabled: false
+  from: you@gmail.com
+  to: you@gmail.com
+  # Put the Gmail app password in the WATCHER_GMAIL_APP_PASSWORD environment
+  # variable rather than here.
+
+delay_seconds: [4, 10]      # random pause between requests, to be polite
+alert_after_failures: 6     # tell me if a page can't be read this many times in a row
+
+# Per item:
+#   url:             product page (required)
+#   name:            short label for alerts (optional; page title is used otherwise)
+#   target_price:    alert when the price drops to or below this (optional)
+#   restock:         alert when it comes back in stock (default: true)
+#   any_price_drop:  alert on every drop, not just below target (default: false)
+#   paused:          true to skip without deleting
+#   adapter:         force a parser: shopify | woocommerce | html | browser
+items:
+  # Toys R Us SA (Magento)
+  - url: https://www.toysrus.co.za/pok-mon-mega-evolution-pitch-black-3-pack-blister-3011608
+    name: Pitch Black 3-pack blister (TRU)
+    target_price: 330
+
+  # Toy Kingdom (Shopify)
+  - url: https://www.toykingdom.co.za/products/pokemon-mega-lucario-ex-league-battle-deck-pok-10-10360-101
+    name: Mega Lucario ex League Battle Deck (TK)
+    target_price: 750
+
+  # EKD Online (WooCommerce)
+  - url: https://ekdonline.com/product/pokemon-tcg-mega-evolution-pitch-black-elite-trainer-box-etb/
+    name: Pitch Black ETB (EKD)
+    target_price: 1800
+
+  # --- US shops (prices in USD). None ship to South Africa: you need a US
+  # parcel forwarder address. The watcher converts these to a landed rand cost.
+  - url: https://www.target.com/p/pok-233-mon-trading-card-game-30th-celebration-elite-trainer-box/-/A-1010892076
+    name: 30th ETB (Target)
+  - url: https://www.target.com/p/pokemon-30th-celebration-elite-trainer-boxes-2-pack/-/A-1013562555
+    name: 30th ETB 2-pack (Target)
+  - url: https://www.gamestop.com/toys-games/trading-cards/products/pokemon-trading-card-game-30th-celebration-elite-trainer-box/20036324.html
+    name: 30th ETB (GameStop)
+    paused: true   # blocks the watcher (403 / bot check), even with Playwright
+  - url: https://www.gamestop.com/toys-games/trading-cards/products/pokemon-trading-card-game-30th-celebration-ex-box-styles-may-vary/20036327.html
+    name: 30th ex Box (GameStop)
+    paused: true   # blocks the watcher (403 / bot check), even with Playwright
+  # Pokémon Center blocks scripts. This only works with Playwright installed,
+  # and may still be blocked. It also reportedly cancels orders sent to forwarders.
+  - url: https://www.pokemoncenter.com/product/10-10447-111/pokemon-tcg-30th-celebration-pokemon-center-elite-trainer-box
+    name: 30th Pokémon Center ETB
+    adapter: browser
+    paused: true   # blocks the watcher (403 / bot check), even with Playwright
+  - url: https://www.pokemoncenter.com/product/10-10451-115/pokemon-tcg-30th-celebration-booster-bundle-6-packs
+    name: 30th Booster Bundle (Pokémon Center)
+    adapter: browser
+    paused: true   # blocks the watcher (403 / bot check), even with Playwright
+
+# ---------------------------------------------------------------------------
+# Importing from the US: rough landed cost in rand.
+# Check these numbers against your forwarder's quote and adjust.
+# ---------------------------------------------------------------------------
+import:
+  card_fee_pct: 2             # your bank's foreign transaction fee
+  us_sales_tax_pct: 0         # 0 if your forwarder is in a no-sales-tax state (Delaware, Oregon)
+  shipping_per_item: 25       # USD per item for forwarding to SA; box-sized items, shipped together
+  duty_pct: 20                # SARS customs duty on the item value (estimate; check your forwarder's invoices)
+  clearance_fee_zar: 0        # courier's customs clearance or handling fee, if any
+  alert_margin_pct: 10        # alert only if importing is at least this much cheaper
+  fallback_rates: {USD: 16.5} # used if the live exchange rate can't be fetched
+
+# Groups of the same product across shops, compared in rand.
+# match / exclude are regular expressions tested against the product title and URL.
+compare:
+  - name: 30th Elite Trainer Box
+    match: "30th.*(elite trainer box|etb)"
+    exclude: "pok[eé]mon center elite|2-pack|pitch black|chinese|japanese|combo| & |[+]"
+  - name: 30th Booster Bundle
+    match: "30th.*booster bundle"
+    exclude: "chinese|japanese|pitch black|combo| & |[+]"
+  - name: 30th ex Box
+    match: "30th.*ex box"
+  - name: 30th Mini Tin
+    match: "30th.*mini tin"
+    exclude: "display|combo| & |[+]"
+
+# ---------------------------------------------------------------------------
+# Shop-wide searches: every matching product a shop lists, including ones that
+# are out of stock or appear later. You get an alert when a new listing shows
+# up, when something comes back in stock, and when a pre-order opens.
+# The first scan of each shop only records what's there (no alert flood).
+#
+# Test one:  python watch.py --search "geek zone"
+#
+# Per search:
+#   name:      label used in alerts
+#   shop:      the shop's home page
+#   type:      shopify-collection | shopify-search | woocommerce | listing
+#   collection / query / listing:  what to scan (see the examples)
+#   match, exclude, min_price, alert_new, restock, any_price_drop: override the defaults below
+# ---------------------------------------------------------------------------
+search_defaults:
+  match: ["pok[eé]mon", "30th|celebration|anniversary"]   # all must match title or URL
+  exclude: ["holofoil", "funko", "only for", "reserved"]  # skips single cards and reserved listings
+  min_price: 150                                          # skips single cards
+  alert_new: true
+  restock: true
+
+searches:
+  - name: Aniware
+    shop: https://sealed.aniware.co.za
+    type: shopify-collection
+    collection: 30th-celebration
+
+  - name: Geekstop
+    shop: https://www.gstopza.co.za
+    type: shopify-collection
+    collection: all-pokemon-cards
+
+  - name: Big Bang Shop
+    shop: https://bigbangshop.co.za
+    type: shopify-search          # returns 10 per query, so several specific queries
+    query:
+      - 30th celebration elite trainer box
+      - 30th celebration booster
+      - 30th celebration tin
+      - 30th celebration collection
+      - 30th celebration blister
+      - 30th anniversary
+
+  - name: Level Up
+    shop: https://levelupstore.co.za
+    type: shopify-search
+    query: [pokemon 30th, 30th celebration]
+
+  - name: Vitika Imports
+    shop: https://vitikaimports.co.za
+    type: shopify-search
+    query: [pokemon 30th, 30th celebrations]
+
+  - name: Toy Kingdom
+    shop: https://www.toykingdom.co.za
+    type: listing                 # Toy Kingdom blocks Shopify's JSON, so read the category pages
+    link_pattern: /products/
+    listing:
+      - https://www.toykingdom.co.za/collections/pokemon
+      - https://www.toykingdom.co.za/collections/pokemon?page=2
+      - https://www.toykingdom.co.za/collections/pokemon?page=3
+
+  - name: Toys R Us
+    shop: https://www.toysrus.co.za
+    type: listing
+    listing:
+      - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon
+      - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=2
+      - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=3
+
+  - name: EKD Online
+    shop: https://ekdonline.com
+    type: woocommerce
+    query: 30th
+
+  - name: Geek Zone
+    shop: https://www.geek-zone.co.za
+    type: woocommerce
+    query: 30th
+
+  - name: The Geek Home
+    shop: https://www.geekhome.co.za
+    type: woocommerce
+    query: [30th, celebration]
+
+  - name: Wizards Books and Games
+    shop: https://wizardsworld.co.za
+    type: woocommerce
+    query: [30th, celebration]
+
+  - name: Poke Store
+    shop: https://pokestore.co.za
+    type: woocommerce
+    query: 30th
+
+  - name: Rocket Grunt TCG
+    shop: https://rocketgrunttcg.co.za
+    type: woocommerce
+    query: 30th

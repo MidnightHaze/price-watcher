@@ -1,0 +1,4 @@
+requests>=2.31
+PyYAML>=6.0
+# Optional, only for shops that build prices with JavaScript:
+# playwright>=1.45

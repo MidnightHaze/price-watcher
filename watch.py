@@ -1,0 +1,955 @@
+"""Price and restock watcher for a small personal watchlist.
+
+Run once:            python watch.py
+Test one URL:        python watch.py --test <url>
+Test a shop search:  python watch.py --search "geek zone"
+Compare with imports: python watch.py --compare
+Show price history:  python watch.py --history <url>
+Send a test alert:   python watch.py --test-alert
+
+Reads watchlist.yaml, checks each product, stores results in history.db,
+and alerts (ntfy and/or email) only when something changes.
+"""
+
+import argparse
+import html
+import json
+import os
+import random
+import re
+import smtplib
+import sqlite3
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from email.message import EmailMessage
+from pathlib import Path
+from urllib.parse import urlparse
+
+import requests
+import yaml
+
+HERE = Path(__file__).resolve().parent
+WATCHLIST = HERE / "watchlist.yaml"
+DB_PATH = HERE / "history.db"
+LOG_PATH = HERE / "watch.log"
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/128.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-ZA,en;q=0.9",
+}
+
+
+@dataclass
+class Result:
+    title: str | None = None
+    price: float | None = None
+    in_stock: bool | None = None
+    note: str = ""  # e.g. "pre-order", or which parser was used
+    source: str = ""
+
+
+def log(msg):
+    line = f"{datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
+    print(line)
+    with open(LOG_PATH, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def get(url, **kw):
+    r = requests.get(url, headers=HEADERS, timeout=30, **kw)
+    r.raise_for_status()
+    return r
+
+
+def to_price(value):
+    """Turn '1,299.90', 'R 899,90', '899.9' or 89990 (cents, handled by caller) into a float."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    s = re.sub(r"[^\d,.]", "", str(value))
+    if not s:
+        return None
+    # "899,90" -> decimal comma; "2,650.00" -> thousands comma
+    if "," in s and "." not in s and re.search(r",\d{2}$", s):
+        s = s.replace(",", ".")
+    s = s.replace(",", "")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+# --------------------------------------------------------------------------
+# Shop adapters
+# --------------------------------------------------------------------------
+
+def fetch_shopify(url):
+    """Shopify exposes /products/<handle>.js with prices in cents and availability."""
+    base = url.split("?")[0].rstrip("/")
+    try:
+        data = get(base + ".js").json()
+        price = data.get("price")
+        return Result(
+            title=data.get("title"),
+            price=price / 100 if price is not None else None,
+            in_stock=bool(data.get("available")),
+            source="shopify-json",
+        )
+    except Exception:
+        # Some Shopify stores block the .js endpoint; fall back to the page.
+        return fetch_html(url)
+
+
+def fetch_woocommerce(url):
+    """WooCommerce Store API: /wp-json/wc/store/v1/products?slug=<slug>."""
+    m = re.search(r"/product/([^/?#]+)", url)
+    if m:
+        p = urlparse(url)
+        api = f"{p.scheme}://{p.netloc}/wp-json/wc/store/v1/products"
+        try:
+            items = get(api, params={"slug": m.group(1)}).json()
+            if items:
+                return woo_result(items[0])
+        except Exception:
+            pass
+    return fetch_html(url)
+
+
+def parse_jsonld(page):
+    """Find a schema.org Product in JSON-LD blocks."""
+    for block in re.findall(
+        r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', page, re.S | re.I
+    ):
+        try:
+            data = json.loads(block.strip())
+        except Exception:
+            continue
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+                continue
+            if not isinstance(node, dict):
+                continue
+            if "@graph" in node:
+                stack.append(node["@graph"])
+            types = node.get("@type")
+            types = types if isinstance(types, list) else [types]
+            if "Product" in types or "ProductGroup" in types:
+                offers = node.get("offers") or {}
+                if isinstance(offers, list):
+                    offers = offers[0] if offers else {}
+                if not offers and node.get("hasVariant"):
+                    # ProductGroup (e.g. Toy Kingdom): offers live on each variant.
+                    # Use the cheapest variant, preferring ones in stock.
+                    variants = [v.get("offers") for v in node["hasVariant"]
+                                if isinstance(v, dict) and isinstance(v.get("offers"), dict)]
+                    variants = [o for o in variants if to_price(o.get("price")) is not None]
+                    if variants:
+                        stocked = [o for o in variants
+                                   if re.search(r"InStock|PreOrder", str(o.get("availability", "")))]
+                        offers = min(stocked or variants, key=lambda o: to_price(o["price"]))
+                if offers.get("@type") == "AggregateOffer":
+                    price = offers.get("lowPrice") or offers.get("price")
+                else:
+                    price = offers.get("price")
+                    if price is None:
+                        spec = offers.get("priceSpecification") or {}
+                        if isinstance(spec, list):
+                            spec = spec[0] if spec else {}
+                        price = spec.get("price")
+                avail = str(offers.get("availability", ""))
+                in_stock = None
+                note = ""
+                if avail:
+                    in_stock = bool(re.search(r"InStock|LimitedAvailability|OnlineOnly", avail))
+                    if "PreOrder" in avail:
+                        in_stock, note = True, "pre-order"
+                return Result(
+                    title=node.get("name"),
+                    price=to_price(price),
+                    in_stock=in_stock,
+                    note=note,
+                    source="json-ld",
+                )
+    return None
+
+
+def meta(page, prop):
+    m = re.search(
+        rf'<meta[^>]+(?:property|name|itemprop)=["\']{re.escape(prop)}["\'][^>]*content=["\']([^"\']*)',
+        page, re.I,
+    ) or re.search(
+        rf'<meta[^>]+content=["\']([^"\']*)["\'][^>]*(?:property|name|itemprop)=["\']{re.escape(prop)}["\']',
+        page, re.I,
+    )
+    return html.unescape(m.group(1)) if m else None
+
+
+def stock_from_text(page):
+    """Last-resort stock guess from the main product area of the page."""
+    # Magento: <div class="stock available"> / <div class="stock unavailable">
+    if re.search(r'class="[^"]*\bstock\s+unavailable\b', page):
+        return False
+    if re.search(r'class="[^"]*\bstock\s+available\b', page):
+        return True
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", page, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).lower()
+    if re.search(r"\b(out of stock|sold out|currently unavailable|notify me when)\b", text):
+        return False
+    if re.search(r"\b(add to cart|add to basket|in stock)\b", text):
+        return True
+    return None
+
+
+def parse_html(page):
+    res = parse_jsonld(page) or Result(source="html")
+    if res.title is None:
+        res.title = meta(page, "og:title")
+    if res.price is None:
+        res.price = to_price(
+            meta(page, "product:price:amount")
+            or meta(page, "og:price:amount")
+            or meta(page, "price")
+        )
+        if res.price is not None and res.source == "html":
+            res.source = "meta-tags"
+    if res.price is None:
+        # Target embeds its product data as JSON in the page.
+        m = re.search(r'\\?"current_retail\\?"\s*:\s*([\d.]+)', page)
+        if m:
+            res.price, res.source = float(m.group(1)), "embedded-json"
+    if res.in_stock is None:
+        m = re.search(r'\\?"availability_status\\?"\s*:\s*\\?"([A-Z_]+)', page)
+        if m:
+            res.in_stock = m.group(1) in ("IN_STOCK", "LIMITED_STOCK", "PRE_ORDER_SELLABLE")
+            if m.group(1).startswith("PRE_ORDER"):
+                res.note = "pre-order"
+    if re.search(r"exclusively in stores|in-store only|available in stores only", page, re.I):
+        res.in_stock, res.note = False, "in-store only"
+    if res.in_stock is None:
+        avail = (meta(page, "product:availability") or meta(page, "og:availability") or "").lower()
+        if avail:
+            res.in_stock = avail.replace(" ", "") in ("instock", "in_stock", "available", "preorder")
+        else:
+            res.in_stock = stock_from_text(page)
+    if not res.note and re.search(r"pre-?order now|available for pre-?order", page, re.I):
+        res.note = "pre-order"
+    return res
+
+
+def fetch_html(url):
+    return parse_html(get(url).text)
+
+
+def fetch_rendered(url):
+    """For JavaScript-heavy pages. Needs: pip install playwright && playwright install chromium"""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(user_agent=HEADERS["User-Agent"])
+        page.goto(url, wait_until="networkidle", timeout=60000)
+        content = page.content()
+        browser.close()
+    res = parse_html(content)
+    res.source = "playwright+" + res.source
+    return res
+
+
+TARGET_API = "https://redsky.target.com/redsky_aggregations/v1/web"
+TARGET_KEY = "9f36aeafbe60771e321a7cc95a78140772ab3e96"  # the public key target.com's own pages use
+
+
+def fetch_target(url):
+    """Target builds its pages with JavaScript; read its product API instead.
+
+    Stock is the ship-to-home status, which is what a forwarder address needs.
+    """
+    m = re.search(r"/A-(\d+)", url)
+    if not m:
+        return fetch_html(url)
+    tcin = m.group(1)
+    p = get(f"{TARGET_API}/pdp_client_v1", params={
+        "key": TARGET_KEY, "tcin": tcin, "pricing_store_id": "3991"}).json()["data"]["product"]
+    price = (p.get("price") or {}).get("current_retail")
+    title = ((p.get("item") or {}).get("product_description") or {}).get("title")
+    res = Result(title=html.unescape(title) if title else None, price=to_price(price), source="target-api")
+    try:
+        f = get(f"{TARGET_API}/product_fulfillment_v1", params={
+            "key": TARGET_KEY, "tcin": tcin, "store_id": "1263", "required_store_id": "1263",
+            "zip": "19801", "state": "DE", "is_bot": "false"}).json()["data"]["product"]["fulfillment"]
+        status = (f.get("shipping_options") or {}).get("availability_status", "")
+        res.in_stock = status in ("IN_STOCK", "LIMITED_STOCK", "PRE_ORDER_SELLABLE")
+        if status.startswith("PRE_ORDER"):
+            res.note = "pre-order"
+    except Exception:
+        pass
+    return res
+
+
+ADAPTERS = {
+    "target": fetch_target,
+    "shopify": fetch_shopify,
+    "woocommerce": fetch_woocommerce,
+    "html": fetch_html,
+    "browser": fetch_rendered,
+}
+
+# Which adapter each known shop uses. Anything else falls back to "html".
+SHOPS = {
+    "toykingdom.co.za": "shopify",      # Toy Kingdom (Shopify)
+    "ekdonline.com": "woocommerce",     # EKD Online (WordPress + WooCommerce)
+    "toysrus.co.za": "html",            # Toys R Us SA (Magento; price in meta tags)
+    "sealed.aniware.co.za": "shopify",
+    "bigbangshop.co.za": "shopify",     # The Big Bang Shop
+    "levelupstore.co.za": "shopify",
+    "gstopza.co.za": "shopify",         # Geekstop ZA
+    "vitikaimports.co.za": "shopify",
+    "geek-zone.co.za": "woocommerce",
+    "geekhome.co.za": "woocommerce",    # The Geek Home
+    "wizardsworld.co.za": "woocommerce",  # Wizards Books and Games
+    "pokestore.co.za": "woocommerce",
+    "rocketgrunttcg.co.za": "woocommerce",
+    # US shops. None ship to South Africa, so these need a US parcel forwarder.
+    "target.com": "target",
+    "gamestop.com": "html",
+    "pokemoncenter.com": "browser",     # blocks plain requests; needs Playwright
+}
+
+# Shops that don't price in rand. Prices from these are converted to a landed rand cost.
+CURRENCY = {"target.com": "USD", "gamestop.com": "USD", "pokemoncenter.com": "USD"}
+
+
+def shop_for(url):
+    host = urlparse(url).netloc.lower().removeprefix("www.")
+    for domain, adapter in SHOPS.items():
+        if host == domain or host.endswith("." + domain):
+            return domain, adapter
+    return host, "html"
+
+
+def check(url, force_adapter=None):
+    shop, adapter = shop_for(url)
+    res = ADAPTERS[force_adapter or adapter](url)
+    # If nothing useful came back, try a real browser if Playwright is installed.
+    if res.price is None and adapter != "browser" and not force_adapter:
+        try:
+            res = fetch_rendered(url)
+        except ImportError:
+            pass
+    return shop, res
+
+
+# --------------------------------------------------------------------------
+# Shop-wide searches (find every matching product, including new listings)
+# --------------------------------------------------------------------------
+
+def matches(s, title, url):
+    text = f"{title or ''} {url}".lower()
+    for pattern in s.get("match") or []:
+        if not re.search(pattern, text, re.I):
+            return False
+    for pattern in s.get("exclude") or []:
+        if re.search(pattern, text, re.I):
+            return False
+    return True
+
+
+def keep(s, url, res):
+    if not matches(s, res.title, url):
+        return False
+    min_price = s.get("min_price")
+    return not (min_price and res.price is not None and res.price < min_price)
+
+
+def shopify_product(base, p):
+    variants = p.get("variants") or []
+    prices = [to_price(v.get("price")) for v in variants if v.get("price") is not None]
+    return f"{base}/products/{p['handle']}", Result(
+        title=p.get("title"),
+        price=min(prices) if prices else None,
+        in_stock=any(v.get("available") for v in variants),
+        source="shopify-collection",
+    )
+
+
+def search_shopify_collection(s, pause):
+    base = s["shop"].rstrip("/")
+    found = {}
+    for handle in as_list(s.get("collection")):
+        for page in range(1, 6):
+            if page > 1:
+                pause()
+            data = get(f"{base}/collections/{handle}/products.json",
+                       params={"limit": 250, "page": page}).json()
+            products = data.get("products") or []
+            for p in products:
+                url, res = shopify_product(base, p)
+                if keep(s, url, res):
+                    found[url] = res
+            if len(products) < 250:
+                break
+    return found
+
+
+def search_shopify_suggest(s, pause):
+    """Shopify predictive search. Returns at most 10 products per query, so keep queries specific."""
+    base = s["shop"].rstrip("/")
+    found = {}
+    for i, q in enumerate(as_list(s.get("query"))):
+        if i:
+            pause()
+        data = get(f"{base}/search/suggest.json", params={
+            "q": q, "resources[type]": "product", "resources[limit]": 10,
+            "resources[options][unavailable_products]": "last",
+        }).json()
+        for p in (data.get("resources", {}).get("results", {}).get("products") or []):
+            url = base + p["url"].split("?")[0]
+            res = Result(title=html.unescape(p.get("title", "")), price=to_price(p.get("price")),
+                         in_stock=bool(p.get("available")), source="shopify-search")
+            if keep(s, url, res):
+                found[url] = res
+    return found
+
+
+def woo_result(d):
+    prices = d.get("prices", {})
+    minor = int(prices.get("currency_minor_unit", 2))
+    raw = prices.get("price")
+    words = f"{(d.get('stock_availability') or {}).get('text', '')} " \
+            f"{(d.get('add_to_cart') or {}).get('text', '')} {d.get('name', '')}"
+    return Result(
+        title=html.unescape(d.get("name", "")),
+        price=int(raw) / 10**minor if raw not in (None, "") else None,
+        in_stock=bool(d.get("is_in_stock")) and bool(d.get("is_purchasable", True)),
+        note="pre-order" if re.search(r"pre-?order", words, re.I) else "",
+        source="woo-store-api",
+    )
+
+
+def search_woocommerce(s, pause):
+    base = s["shop"].rstrip("/")
+    found = {}
+    api_worked = False
+    for i, q in enumerate(as_list(s.get("query"))):
+        if i:
+            pause()
+        for page in range(1, 6):
+            if page > 1:
+                pause()
+            try:
+                r = get(f"{base}/wp-json/wc/store/v1/products",
+                        params={"search": q, "per_page": 100, "page": page})
+                items = r.json()
+            except Exception:
+                items = None
+            if not isinstance(items, list):
+                break
+            api_worked = api_worked or bool(items)
+            for d in items:
+                url = d.get("permalink")
+                res = woo_result(d)
+                if url and keep(s, url, res):
+                    found[url] = res
+            if len(items) < 100:
+                break
+    if api_worked:
+        return found
+    # Some shops switch the Store API off or return nothing; use the normal search page instead.
+    pages = [f"{base}/?s={requests.utils.quote(q)}&post_type=product" for q in as_list(s.get("query"))]
+    return search_listing({**s, "listing": pages}, pause)
+
+
+LINK_RE = re.compile(r'<a\b[^>]*?href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', re.S | re.I)
+
+
+def search_listing(s, pause):
+    """Read category or search pages, pick product links that match, then check each product."""
+    candidates = {}
+    for i, page_url in enumerate(as_list(s.get("listing"))):
+        if i:
+            pause()
+        page = get(page_url).text
+        host = urlparse(page_url).netloc
+        for href, text in LINK_RE.findall(page):
+            href = requests.compat.urljoin(page_url, html.unescape(href)).split("?")[0]
+            if urlparse(href).netloc != host:
+                continue
+            if s.get("link_pattern") and not re.search(s["link_pattern"], href):
+                continue
+            label = re.sub(r"<[^>]+>|\s+", " ", text).strip()
+            if matches(s, label, href):
+                candidates.setdefault(href, label)
+    found = {}
+    for url in list(candidates)[: s.get("max_products", 40)]:
+        pause()
+        try:
+            _, res = check(url, s.get("adapter"))
+        except Exception as e:
+            log(f"FAIL  {url}  ({e})")
+            continue
+        res.title = res.title or candidates[url]
+        if keep(s, url, res):
+            found[url] = res
+    return found
+
+
+SEARCHERS = {
+    "shopify-collection": search_shopify_collection,
+    "shopify-search": search_shopify_suggest,
+    "woocommerce": search_woocommerce,
+    "listing": search_listing,
+}
+
+
+def as_list(v):
+    return [] if v is None else v if isinstance(v, list) else [v]
+
+
+def search_shop(s, pause=lambda: None):
+    return SEARCHERS[s["type"]](s, pause)
+
+
+# --------------------------------------------------------------------------
+# History
+# --------------------------------------------------------------------------
+
+def db():
+    con = sqlite3.connect(DB_PATH)
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS checks (
+            url TEXT, checked_at TEXT, title TEXT, price REAL,
+            in_stock INTEGER, note TEXT, error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS checks_url ON checks(url, checked_at);
+        CREATE TABLE IF NOT EXISTS state (
+            url TEXT PRIMARY KEY, price REAL, in_stock INTEGER,
+            lowest REAL, fails INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS seen (
+            url TEXT PRIMARY KEY, search TEXT, first_seen TEXT, title TEXT
+        );
+        """
+    )
+    return con
+
+
+# --------------------------------------------------------------------------
+# Importing: what a foreign price costs once it lands in South Africa
+# --------------------------------------------------------------------------
+
+_rates = {}
+
+
+def exchange_rate(currency, cfg):
+    """Rand per unit of currency. Live rate from open.er-api.com, else the fallback in the config."""
+    imp = cfg.get("import") or {}
+    if currency not in _rates:
+        try:
+            _rates[currency] = get(f"https://open.er-api.com/v6/latest/{currency}").json()["rates"]["ZAR"]
+        except Exception:
+            _rates[currency] = (imp.get("fallback_rates") or {}).get(currency, 16.5)
+    return _rates[currency] * (1 + imp.get("card_fee_pct", 0) / 100)
+
+
+def currency_for(url):
+    return CURRENCY.get(shop_for(url)[0], "ZAR")
+
+
+def landed_zar(price, url, cfg):
+    """Rough rand cost to get an item to your door. ZAR prices are returned unchanged.
+
+    SARS charges duty on the item's value and VAT at 15% on (value + 10% + duty).
+    Shipping and the forwarder's fee are added on top. All rates are set in watchlist.yaml.
+    """
+    currency = currency_for(url)
+    if price is None or currency == "ZAR":
+        return price
+    imp = cfg.get("import") or {}
+    rate = exchange_rate(currency, cfg)
+    goods = price * (1 + imp.get("us_sales_tax_pct", 0) / 100) * rate
+    duty = goods * imp.get("duty_pct", 20) / 100
+    vat = (goods * 1.10 + duty) * 0.15
+    shipping = imp.get("shipping_per_item", 25) * rate
+    return round(goods + duty + vat + shipping + imp.get("clearance_fee_zar", 0), 2)
+
+
+def latest_listings(con):
+    """Every product seen so far: url, title, price, in_stock, note."""
+    return con.execute(
+        """SELECT s.url, s.price, s.in_stock,
+                  (SELECT title FROM checks c WHERE c.url=s.url AND title IS NOT NULL
+                   ORDER BY checked_at DESC LIMIT 1) AS title,
+                  (SELECT note FROM checks c WHERE c.url=s.url AND error IS NULL
+                   ORDER BY checked_at DESC LIMIT 1) AS note
+           FROM state s WHERE s.url LIKE 'http%' AND s.price IS NOT NULL""").fetchall()
+
+
+def compare_groups(cfg, con):
+    """For each comparison group: every matching listing with its landed rand price, cheapest first."""
+    rows = latest_listings(con)
+    out = {}
+    for g in cfg.get("compare") or []:
+        listed = []
+        for url, price, in_stock, title, note in rows:
+            text = f"{title or ''} {url}"
+            if not re.search(g["match"], text, re.I):
+                continue
+            if g.get("exclude") and re.search(g["exclude"], text, re.I):
+                continue
+            listed.append({
+                "url": url, "title": title or url, "shop": shop_for(url)[0],
+                "currency": currency_for(url), "price": price,
+                "landed": landed_zar(price, url, cfg),
+                "in_stock": None if in_stock is None else bool(in_stock), "note": note or "",
+            })
+        out[g["name"]] = sorted(listed, key=lambda x: x["landed"])
+    return out
+
+
+def compare_alerts(cfg, con):
+    """Alert when importing an in-stock item beats the best South African price by the set margin."""
+    margin = (cfg.get("import") or {}).get("alert_margin_pct", 10)
+    for name, listed in compare_groups(cfg, con).items():
+        imports = [x for x in listed if x["currency"] != "ZAR" and x["in_stock"]]
+        local = [x for x in listed if x["currency"] == "ZAR"]
+        if not imports or not local:
+            continue
+        # Compare against what you can buy locally now, else anything listed locally.
+        local_buyable = [x for x in local if x["in_stock"]] or local
+        best_us, best_sa = imports[0], local_buyable[0]
+        key = f"compare:{name}"
+        prev = con.execute("SELECT price FROM state WHERE url=?", (key,)).fetchone()
+        wins = best_us["landed"] <= best_sa["landed"] * (1 - margin / 100)
+        if wins and (prev is None or prev[0] is None or best_us["landed"] < prev[0]):
+            saving = best_sa["landed"] - best_us["landed"]
+            body = (f"{best_us['shop']}: {best_us['currency']} {best_us['price']:.2f}, about "
+                    f"{money(best_us['landed'])} landed. Cheapest here: {best_sa['shop']} "
+                    f"{money(best_sa['landed'])}{'' if best_sa['in_stock'] else ' (not in stock)'}. "
+                    f"Saves about {money(saving)}.")
+            log(f"ALERT Import is cheaper: {name}")
+            notify(cfg, f"Cheaper to import: {name}", body, best_us["url"], urgent=True)
+        con.execute(
+            "INSERT INTO state (url, price) VALUES (?, ?) ON CONFLICT(url) DO UPDATE SET price=excluded.price",
+            (key, best_us["landed"] if wins else None))
+    con.commit()
+
+
+def print_compare(cfg, con):
+    for name, listed in compare_groups(cfg, con).items():
+        print(f"\n{name}")
+        if not listed:
+            print("  nothing matched yet")
+        for x in listed:
+            stock = {True: "in stock", False: "out", None: "?"}[x["in_stock"]]
+            native = "" if x["currency"] == "ZAR" else f"  ({x['currency']} {x['price']:.2f})"
+            print(f"  {money(x['landed']):>12}  {stock:8} {x['note']:13} {x['shop']:22} {x['title'][:60]}{native}")
+
+
+# --------------------------------------------------------------------------
+# Alerts
+# --------------------------------------------------------------------------
+
+def notify(cfg, title, body, url=None, urgent=False):
+    ntfy = cfg.get("ntfy") or {}
+    if ntfy.get("topic") and "CHANGE-ME" not in ntfy["topic"]:
+        headers = {"Title": title.encode("utf-8"), "Tags": "shopping_cart"}
+        if url:
+            headers["Click"] = url
+        if urgent:
+            headers["Priority"] = "high"
+        server = ntfy.get("server", "https://ntfy.sh").rstrip("/")
+        try:
+            requests.post(f"{server}/{ntfy['topic']}", data=body.encode("utf-8"),
+                          headers=headers, timeout=20)
+        except Exception as e:
+            log(f"ntfy failed: {e}")
+
+    email = cfg.get("email") or {}
+    password = os.environ.get("WATCHER_GMAIL_APP_PASSWORD") or email.get("app_password")
+    if email.get("enabled") and password:
+        msg = EmailMessage()
+        msg["Subject"] = title
+        msg["From"] = email["from"]
+        msg["To"] = email.get("to", email["from"])
+        msg.set_content(body + (f"\n\n{url}" if url else ""))
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
+                s.login(email["from"], password)
+                s.send_message(msg)
+        except Exception as e:
+            log(f"email failed: {e}")
+
+
+def money(p, currency="ZAR"):
+    if p is None:
+        return "?"
+    return f"R {p:,.2f}" if currency == "ZAR" else f"{currency} {p:,.2f}"
+
+
+def decide_alerts(item, res, prev):
+    """Return a list of (title, body, urgent) for what changed since last check."""
+    alerts = []
+    name = item.get("name") or res.title or item["url"]
+    target = item.get("target_price")
+    want_restock = item.get("restock", True)
+    want_drops = item.get("any_price_drop", False)
+    stock_word = "pre-order open" if res.note == "pre-order" else "in stock"
+    cur = currency_for(item["url"]) if item.get("url") else "ZAR"
+    m = lambda p: money(p, cur)
+
+    was_in = None if prev is None else (None if prev["in_stock"] is None else bool(prev["in_stock"]))
+    old_price = None if prev is None else prev["price"]
+
+    if want_restock and res.in_stock and was_in is False:
+        alerts.append((f"Back in stock: {name}", f"{name} is {stock_word} at {m(res.price)}.", True))
+
+    if res.price is not None:
+        hit_target = target is not None and res.price <= target
+        was_hit = old_price is not None and target is not None and old_price <= target
+        if hit_target and not was_hit and res.in_stock is not False:
+            alerts.append((f"Target price: {name}",
+                           f"{name} is {m(res.price)} (target {m(target)}).", True))
+        elif want_drops and old_price is not None and res.price < old_price:
+            alerts.append((f"Price drop: {name}",
+                           f"{name}: {m(old_price)} -> {m(res.price)}.", False))
+    return alerts
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+def load_config():
+    with open(WATCHLIST, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    cfg.setdefault("items", [])
+    # Shops added later (e.g. from the GUI): {domain: {adapter: ..., currency: ...}}
+    for domain, info in (cfg.get("shops") or {}).items():
+        info = info or {}
+        SHOPS[domain.lower().removeprefix("www.")] = info.get("adapter", "html")
+        if info.get("currency", "ZAR") != "ZAR":
+            CURRENCY[domain.lower().removeprefix("www.")] = info["currency"]
+    return cfg
+
+
+def detect_platform(url):
+    """Work out how a shop can be read. Returns {platform, adapter, search_type, note}."""
+    p = urlparse(url if "://" in url else "https://" + url)
+    base = f"{p.scheme}://{p.netloc}"
+    try:
+        data = get(base + "/products.json", params={"limit": 1}).json()
+        if isinstance(data, dict) and "products" in data:
+            return {"platform": "Shopify", "adapter": "shopify", "search_type": "shopify-search",
+                    "note": "Shopify product JSON works."}
+    except Exception:
+        pass
+    try:
+        data = get(base + "/wp-json/wc/store/v1/products", params={"per_page": 1}).json()
+        if isinstance(data, list):
+            return {"platform": "WooCommerce", "adapter": "woocommerce", "search_type": "woocommerce",
+                    "note": "WooCommerce Store API works." if data else
+                            "WooCommerce, but the Store API returns nothing; the search page is used instead."}
+    except Exception:
+        pass
+    try:
+        page = get(base).text
+    except Exception as e:
+        return {"platform": "unreachable", "adapter": "html", "search_type": "listing", "note": str(e)}
+    if "cdn.shopify.com" in page:
+        return {"platform": "Shopify (JSON blocked)", "adapter": "html", "search_type": "listing",
+                "note": "Read from category pages and product pages."}
+    if re.search(r"woocommerce|wp-content", page, re.I):
+        return {"platform": "WooCommerce", "adapter": "woocommerce", "search_type": "woocommerce",
+                "note": "Store API unavailable; the search page is used instead."}
+    if re.search(r"Magento|mage/|/static/version\d+/frontend/", page):
+        return {"platform": "Magento", "adapter": "html", "search_type": "listing",
+                "note": "Read from category pages and product pages."}
+    return {"platform": "unknown", "adapter": "html", "search_type": "listing",
+            "note": "Generic reader. Test a product page; if the price is missing, try the browser adapter."}
+
+
+def save(con, cfg, item, url, shop, res, prev):
+    """Log a result, send any alerts, and store it."""
+    now = datetime.now().isoformat(timespec="seconds")
+    stock = {True: "in stock", False: "OUT", None: "stock ?"}[res.in_stock]
+    cur = currency_for(url)
+    shown = money(res.price) if cur == "ZAR" else f"{cur} {res.price or 0:.2f} ~{money(landed_zar(res.price, url, cfg))}"
+    log(f"{shop:22} {shown:>12}  {stock:8} {res.note:9} {res.title or url}  [{res.source}]")
+
+    for title, body, urgent in decide_alerts(item, res, prev):
+        log(f"ALERT {title}")
+        notify(cfg, title, body, url, urgent)
+
+    lowest = res.price
+    if prev and prev["lowest"] is not None:
+        lowest = min(prev["lowest"], res.price) if res.price is not None else prev["lowest"]
+    in_stock = None if res.in_stock is None else int(res.in_stock)
+    con.execute(
+        "INSERT INTO checks (url, checked_at, title, price, in_stock, note) VALUES (?,?,?,?,?,?)",
+        (url, now, res.title, res.price, in_stock, res.note))
+    con.execute(
+        "INSERT INTO state (url, price, in_stock, lowest, fails) VALUES (?,?,?,?,0) "
+        "ON CONFLICT(url) DO UPDATE SET price=COALESCE(excluded.price, price), "
+        "in_stock=COALESCE(excluded.in_stock, in_stock), lowest=excluded.lowest, fails=0",
+        (url, res.price, in_stock, lowest))
+    con.commit()
+
+
+def save_failure(con, cfg, name, url, error, prev):
+    now = datetime.now().isoformat(timespec="seconds")
+    fails = (prev["fails"] if prev else 0) + 1
+    con.execute("INSERT INTO checks (url, checked_at, error) VALUES (?,?,?)", (url, now, str(error)[:300]))
+    con.execute(
+        "INSERT INTO state (url, fails) VALUES (?, ?) "
+        "ON CONFLICT(url) DO UPDATE SET fails=excluded.fails", (url, fails))
+    con.commit()
+    log(f"FAIL  {url}  ({error})")
+    if fails == cfg.get("alert_after_failures", 6):
+        notify(cfg, "Watcher can't read a page",
+               f"{name or url} has failed {fails} checks in a row: {error}", url)
+
+
+def run_searches(cfg, con, pause):
+    """Scan whole shops for matching products, e.g. every 30th anniversary listing."""
+    defaults = cfg.get("search_defaults") or {}
+    for s in cfg.get("searches") or []:
+        if not s or s.get("paused"):
+            continue
+        s = {**defaults, **s}
+        name = s.get("name") or s["shop"]
+        pause()
+        try:
+            found = search_shop(s, pause)
+        except Exception as e:
+            prev = con.execute("SELECT * FROM state WHERE url=?", (s["shop"],)).fetchone()
+            save_failure(con, cfg, name, s["shop"], e, prev)
+            continue
+        con.execute("UPDATE state SET fails=0 WHERE url=?", (s["shop"],))
+        # The first scan of a shop just records what is listed, so you don't get an alert flood.
+        marker = f"search:{name}"
+        first_scan = con.execute("SELECT 1 FROM seen WHERE url=?", (marker,)).fetchone() is None
+        if first_scan:
+            con.execute("INSERT INTO seen (url, search, first_seen) VALUES (?,?,?)",
+                        (marker, name, datetime.now().isoformat(timespec="seconds")))
+        con.commit()
+        log(f"Search '{name}': {len(found)} matching products")
+
+        for url, res in found.items():
+            known = con.execute("SELECT 1 FROM seen WHERE url=?", (url,)).fetchone()
+            if not known:
+                con.execute("INSERT INTO seen (url, search, first_seen, title) VALUES (?,?,?,?)",
+                            (url, name, datetime.now().isoformat(timespec="seconds"), res.title))
+                if not first_scan and s.get("alert_new", True):
+                    stock = ("pre-order open" if res.note == "pre-order" else "in stock") \
+                        if res.in_stock else "not in stock yet"
+                    title = f"New listing at {name}"
+                    log(f"ALERT {title}: {res.title}")
+                    notify(cfg, title, f"{res.title} ({money(res.price)}, {stock})",
+                           url, urgent=bool(res.in_stock))
+            prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
+            item = {"url": url, "name": f"{res.title} ({name})", "restock": s.get("restock", True),
+                    "any_price_drop": s.get("any_price_drop", False)}
+            save(con, cfg, item, url, name, res, prev)
+
+
+def run():
+    cfg = load_config()
+    con = db()
+    con.row_factory = sqlite3.Row
+    delay = cfg.get("delay_seconds", [4, 10])
+    started = [False]
+
+    def pause():
+        # Polite random wait before every request except the first.
+        if started[0]:
+            time.sleep(random.uniform(*delay))
+        started[0] = True
+
+    items = [i for i in cfg["items"] if i and i.get("url") and not i.get("paused")]
+    log(f"Checking {len(items)} items and {len(cfg.get('searches') or [])} shop searches")
+
+    for item in items:
+        url = item["url"].strip()
+        pause()
+        prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
+        try:
+            shop, res = check(url, item.get("adapter"))
+        except Exception as e:
+            save_failure(con, cfg, item.get("name"), url, e, prev)
+            continue
+        save(con, cfg, item, url, shop, res, prev)
+
+    run_searches(cfg, con, pause)
+    compare_alerts(cfg, con)
+    con.close()
+
+
+def history(url):
+    con = db()
+    rows = con.execute(
+        "SELECT checked_at, price, in_stock, note, error FROM checks WHERE url=? ORDER BY checked_at",
+        (url,)).fetchall()
+    last = object()
+    for at, price, in_stock, note, error in rows:
+        key = (price, in_stock, note, bool(error))
+        if key == last:
+            continue  # only print changes
+        last = key
+        if error:
+            print(f"{at}  error: {error}")
+        else:
+            print(f"{at}  {money(price):>12}  {'in stock' if in_stock else 'out' if in_stock == 0 else '?'}  {note or ''}")
+    low = con.execute("SELECT MIN(price), MAX(price) FROM checks WHERE url=?", (url,)).fetchone()
+    print(f"Lowest seen {money(low[0])}, highest seen {money(low[1])}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--test", metavar="URL", help="check one URL and print what was found")
+    ap.add_argument("--adapter", choices=ADAPTERS, help="force a parser for --test")
+    ap.add_argument("--search", metavar="NAME", help="run one shop search from watchlist.yaml and print matches")
+    ap.add_argument("--compare", action="store_true", help="show SA and import prices side by side, in rand")
+    ap.add_argument("--history", metavar="URL")
+    ap.add_argument("--test-alert", action="store_true")
+    a = ap.parse_args()
+
+    if a.test:
+        shop, res = check(a.test, a.adapter)
+        print(f"shop:     {shop}\nparser:   {res.source}\ntitle:    {res.title}\n"
+              f"price:    {money(res.price, currency_for(a.test))}\nin stock: {res.in_stock}\nnote:     {res.note}")
+    elif a.search:
+        cfg = load_config()
+        defaults = cfg.get("search_defaults") or {}
+        for s in cfg.get("searches") or []:
+            if a.search.lower() in (s.get("name") or s["shop"]).lower():
+                found = search_shop({**defaults, **s})
+                print(f"{s.get('name')}: {len(found)} matches")
+                for url, res in found.items():
+                    stock = {True: "in stock", False: "out", None: "?"}[res.in_stock]
+                    print(f"  {money(res.price):>12}  {stock:8} {res.note:9} {res.title}\n      {url}")
+    elif a.compare:
+        cfg = load_config()
+        con = db()
+        print_compare(cfg, con)
+    elif a.history:
+        history(a.history)
+    elif a.test_alert:
+        notify(load_config(), "Price watcher test", "If you can read this, alerts work.")
+        print("Sent.")
+    else:
+        run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
