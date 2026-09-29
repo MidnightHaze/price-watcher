@@ -440,10 +440,11 @@ async function saveSearch(){
 
 // ---------- Settings ----------
 function settings(){
-  const c = S.config, n = c.ntfy || {}, em = c.email || {}, im = c.import || {}, d = c.search_defaults || {}, dl = c.delay_seconds || [4,10];
+  const c = S.config, n = c.ntfy || {}, dc = c.discord || {}, em = c.email || {}, im = c.import || {}, d = c.search_defaults || {}, dl = c.delay_seconds || [4,10];
   const f = (id, label, v, type='text', extra='') => `<label>${label}<input id="${id}" type="${type}" value="${esc(v)}" ${extra}></label>`;
   return `<div class="card"><h2>Alerts</h2><div class="form">
     ${f('st_topic','ntfy topic (subscribe to it in the ntfy app)', n.topic)}
+    ${f('st_discord','Discord webhook URL (channel settings, Integrations, Webhooks)', dc.webhook, 'password', 'autocomplete="off"')}
     <label class="check"><input type="checkbox" id="st_em" ${em.enabled ? 'checked' : ''}>Also email me (Gmail)</label>
     ${f('st_from','Gmail address', em.from)}${f('st_to','Send to', em.to)}</div>
     <p class="muted">The Gmail app password goes in the WATCHER_GMAIL_APP_PASSWORD environment variable, not here.</p>
@@ -470,6 +471,7 @@ async function saveSettings(){
   const c = S.config, v = id => $('#' + id).value.trim(), num = id => v(id) === '' ? undefined : Number(v(id));
   const list = id => v(id).split(',').map(s => s.trim()).filter(Boolean);
   c.ntfy = {...(c.ntfy||{}), topic: v('st_topic')};
+  c.discord = {...(c.discord||{}), webhook: v('st_discord')};
   c.email = {...(c.email||{}), enabled: $('#st_em').checked, from: v('st_from'), to: v('st_to') || v('st_from')};
   c.search_defaults = {...(c.search_defaults||{}), match: list('st_match'), exclude: list('st_excl'), min_price: num('st_min'), alert_new: $('#st_new').checked};
   c.import = {...(c.import||{}), shipping_per_item: num('im_ship'), duty_pct: num('im_duty'), card_fee_pct: num('im_card'),

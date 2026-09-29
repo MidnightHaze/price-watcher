@@ -92,6 +92,13 @@ some drops as in-store only, and the watcher treats those as not buyable.
 - `python watch.py --history <url>` shows every price and stock change seen,
   plus the lowest and highest price, which helps spot fake "sales".
 
+## Discord instead of (or as well as) ntfy
+
+In your Discord server: channel settings (gear icon) > Integrations > Webhooks >
+New Webhook > Copy Webhook URL. Paste it into the GUI's Settings page, or under
+`discord: webhook:` in `secrets.yaml`. Treat the URL like a password: anyone who
+has it can post in that channel.
+
 ## Email instead of (or as well as) ntfy
 
 Create a Gmail app password (Google Account > Security > 2-Step Verification >

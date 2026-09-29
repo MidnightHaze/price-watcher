@@ -37,9 +37,10 @@ LOG_PATH = HERE / "watch.log"
 SECRETS = HERE / "secrets.yaml"  # private settings, git-ignored
 
 # Settings that identify you or let someone read or send your alerts.
-SECRET_KEYS = {"ntfy": ["topic", "server"], "email": ["from", "to", "app_password"]}
+SECRET_KEYS = {"ntfy": ["topic", "server"], "email": ["from", "to", "app_password"],
+               "discord": ["webhook"]}
 # The Gmail app password is read straight from WATCHER_GMAIL_APP_PASSWORD in notify().
-SECRET_ENV = {("ntfy", "topic"): "WATCHER_NTFY_TOPIC"}
+SECRET_ENV = {("ntfy", "topic"): "WATCHER_NTFY_TOPIC", ("discord", "webhook"): "WATCHER_DISCORD_WEBHOOK"}
 
 HEADERS = {
     "User-Agent": (
@@ -680,6 +681,18 @@ def notify(cfg, title, body, url=None, urgent=False):
                           headers=headers, timeout=20)
         except Exception as e:
             log(f"ntfy failed: {e}")
+
+    webhook = (cfg.get("discord") or {}).get("webhook")
+    if webhook:
+        embed = {"title": title[:256], "description": body[:4000],
+                 "color": 0xE53935 if urgent else 0x3B82F6}
+        if url:
+            embed["url"] = url
+        try:
+            r = requests.post(webhook, json={"username": "Price Watcher", "embeds": [embed]}, timeout=20)
+            r.raise_for_status()
+        except Exception as e:
+            log(f"discord failed: {e}")
 
     email = cfg.get("email") or {}
     password = os.environ.get("WATCHER_GMAIL_APP_PASSWORD") or email.get("app_password")
