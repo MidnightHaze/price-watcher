@@ -221,3 +221,13 @@ __marimo__/
 history.db
 watch.log
 watchlist.backup.yaml
+
+# Private settings: never commit
+secrets.yaml
+.env
+.env.*
+*.pem
+*.key
+# Playwright output
+test-results/
+playwright-report/

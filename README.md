@@ -74,7 +74,10 @@ some drops as in-store only, and the watcher treats those as not buyable.
    .venv\Scripts\pip install -r requirements.txt
    ```
 3. Install the **ntfy** app on your phone and subscribe to a topic name only
-   you know. Put the same name under `ntfy: topic:` in `watchlist.yaml`.
+   you know. Copy `secrets.example.yaml` to `secrets.yaml` and put the same
+   name under `ntfy: topic:` (or set it on the GUI's Settings page).
+   `secrets.yaml` is git-ignored, so your topic and email address never end up
+   in the repo. `WATCHER_NTFY_TOPIC` works too, as an environment variable.
 4. Check alerts work: `.venv\Scripts\python watch.py --test-alert`
 5. Check a product parses: `.venv\Scripts\python watch.py --test <url>`
    and a shop search: `.venv\Scripts\python watch.py --search "geek zone"`
@@ -96,7 +99,8 @@ App passwords), then in PowerShell:
 ```
 setx WATCHER_GMAIL_APP_PASSWORD "abcd efgh ijkl mnop"
 ```
-and set `email: enabled: true` with your address in `watchlist.yaml`.
+and set `email: enabled: true` in `watchlist.yaml`, with your address under
+`email: from:` in `secrets.yaml`.
 
 ## If a shop's page stops parsing
 

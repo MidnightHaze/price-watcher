@@ -34,6 +34,12 @@ HERE = Path(__file__).resolve().parent
 WATCHLIST = HERE / "watchlist.yaml"
 DB_PATH = HERE / "history.db"
 LOG_PATH = HERE / "watch.log"
+SECRETS = HERE / "secrets.yaml"  # private settings, git-ignored
+
+# Settings that identify you or let someone read or send your alerts.
+SECRET_KEYS = {"ntfy": ["topic", "server"], "email": ["from", "to", "app_password"]}
+# The Gmail app password is read straight from WATCHER_GMAIL_APP_PASSWORD in notify().
+SECRET_ENV = {("ntfy", "topic"): "WATCHER_NTFY_TOPIC"}
 
 HEADERS = {
     "User-Agent": (
@@ -730,10 +736,37 @@ def decide_alerts(item, res, prev):
 # Main
 # --------------------------------------------------------------------------
 
+def split_secrets(cfg):
+    """Split cfg into (shareable settings, private settings for secrets.yaml)."""
+    public, secret = dict(cfg), {}
+    for section, keys in SECRET_KEYS.items():
+        values = dict(public.get(section) or {})
+        private = {k: values.pop(k) for k in keys if values.get(k) not in (None, "")}
+        if private:
+            secret[section] = private
+        if section in public:
+            public[section] = values
+    return public, secret
+
+
+def save_secrets(secret):
+    with open(SECRETS, "w", encoding="utf-8") as f:
+        f.write("# Private settings. Kept out of git (see .gitignore); never commit this file.\n")
+        yaml.safe_dump(secret, f, sort_keys=False, allow_unicode=True)
+
+
 def load_config():
     with open(WATCHLIST, encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     cfg.setdefault("items", [])
+    # Private values live in secrets.yaml or environment variables, never in watchlist.yaml.
+    if SECRETS.exists():
+        with open(SECRETS, encoding="utf-8") as f:
+            for section, values in (yaml.safe_load(f) or {}).items():
+                cfg[section] = {**(cfg.get(section) or {}), **(values or {})}
+    for (section, key), var in SECRET_ENV.items():
+        if os.environ.get(var):
+            cfg.setdefault(section, {})[key] = os.environ[var]
     # Shops added later (e.g. from the GUI): {domain: {adapter: ..., currency: ...}}
     for domain, info in (cfg.get("shops") or {}).items():
         info = info or {}

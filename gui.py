@@ -88,8 +88,11 @@ def save_config(cfg):
     backup = watch.WATCHLIST.with_name("watchlist.backup.yaml")
     if not backup.exists():
         shutil.copy(watch.WATCHLIST, backup)  # keeps the original, commented file once
+    public, secret = watch.split_secrets(cfg)
+    if secret or watch.SECRETS.exists():
+        watch.save_secrets(secret)  # topic, addresses, password: never into watchlist.yaml
     with open(watch.WATCHLIST, "w", encoding="utf-8") as f:
-        yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True, width=120)
+        yaml.safe_dump(public, f, sort_keys=False, allow_unicode=True, width=120)
     watch.load_config()  # re-register any new shops
 
 

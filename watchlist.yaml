@@ -2,17 +2,15 @@
 # After editing, check one product with:  python watch.py --test <url>
 
 ntfy:
-  # Pick a hard-to-guess topic name (anyone who knows it can read it),
-  # then subscribe to the same topic in the ntfy app on your phone.
-  topic: riv-pokemon-watch-CHANGE-ME
-  # server: https://ntfy.sh
+  # Your topic name is private: anyone who knows it can read your alerts.
+  # Put it in secrets.yaml (git-ignored), not here. See secrets.example.yaml.
+  # The Settings page in the GUI saves it there for you.
+  {}
 
 email:
   enabled: false
-  from: you@gmail.com
-  to: you@gmail.com
-  # Put the Gmail app password in the WATCHER_GMAIL_APP_PASSWORD environment
-  # variable rather than here.
+  # from / to addresses go in secrets.yaml. The Gmail app password goes in the
+  # WATCHER_GMAIL_APP_PASSWORD environment variable.
 
 delay_seconds: [4, 10]      # random pause between requests, to be polite
 alert_after_failures: 6     # tell me if a page can't be read this many times in a row
