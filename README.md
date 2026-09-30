@@ -100,6 +100,14 @@ Anything without `every` uses `default_every` (2h unless you change it on the
 Settings page). Each shop can also have its own `match`, `exclude` and
 `min_price`, which decide which of its products count.
 
+## Daily summary
+
+Alerts only fire when something changes. On top of that, the watcher sends one
+summary a day (between 08:00 and 10:00 by default): the cheapest price for each
+product in `compare:`, and everything currently in stock. Change it under
+`summary:` in `watchlist.yaml` or on the Settings page, which also has
+*Send summary now*. From the command line: `python watch.py --summary`.
+
 ## Everyday use
 
 - Add products by pasting URLs into `watchlist.yaml`.

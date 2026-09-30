@@ -17,6 +17,12 @@ email:
 default_every: 2h
 # only_between: 07:00-23:00
 
+# A message with everything: cheapest per product and all that's in stock.
+# Sent on the first run inside the window each day. Send one now: python watch.py --summary
+summary:
+  every: 1d
+  only_between: 08:00-10:00
+
 delay_seconds: [4, 10]      # random pause between requests, to be polite
 alert_after_failures: 6     # tell me if a page can't be read this many times in a row
 

@@ -186,6 +186,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/run":
                 threading.Thread(target=run_now, daemon=True).start()
                 return self.send({"ok": True})
+            if self.path == "/api/summary":
+                con = watch.db()
+                watch.send_summary(watch.load_config(), con)
+                con.close()
+                return self.send({"ok": True})
             if self.path == "/api/test-alert":
                 watch.notify(watch.load_config(), "Price watcher test", "If you can read this, alerts work.")
                 return self.send({"ok": True})
@@ -476,7 +481,11 @@ function settings(){
     <label class="check"><input type="checkbox" id="st_em" ${em.enabled ? 'checked' : ''}>Also email me (Gmail)</label>
     ${f('st_from','Gmail address', em.from)}${f('st_to','Send to', em.to)}</div>
     <p class="muted">The Gmail app password goes in the WATCHER_GMAIL_APP_PASSWORD environment variable, not here.</p>
-    <div class="row"><button class="btn sec" onclick="saveSettings().then(()=>api('/api/test-alert',{})).then(()=>toast('Test alert sent'))">Send a test alert</button></div></div>
+    <div class="row"><button class="btn sec" onclick="saveSettings().then(()=>api('/api/test-alert',{})).then(()=>toast('Test alert sent'))">Send a test alert</button>
+      <button class="btn sec" onclick="saveSettings().then(()=>api('/api/summary',{})).then(()=>toast('Summary sent'))">Send summary now</button></div>
+    <div class="form"><label class="check"><input type="checkbox" id="st_sum" ${c.summary && c.summary.enabled !== false ? 'checked' : ''}>Send a summary of everything</label>
+      <label>every<select id="st_sum_every">${['6h','12h','1d'].map(v => `<option value="${v}" ${v===((c.summary||{}).every||'1d')?'selected':''}>${everyLabel(v)}</option>`).join('')}</select></label>
+      ${f('st_sum_win','between (optional)', (c.summary||{}).only_between, 'text', 'placeholder="e.g. 08:00-10:00"')}</div></div>
   <div class="card"><h2>What counts as a match when scanning shops</h2><div class="form">
     ${f('st_match','Must match all of (comma separated patterns)', (d.match||[]).join(', '))}
     ${f('st_excl','Skip anything matching', (d.exclude||[]).join(', '))}
@@ -505,6 +514,8 @@ async function saveSettings(){
   c.ntfy = {...(c.ntfy||{}), topic: v('st_topic')};
   c.discord = {...(c.discord||{}), webhook: v('st_discord')};
   c.default_every = v('st_every');
+  c.summary = {enabled: $('#st_sum').checked, every: v('st_sum_every')};
+  if (v('st_sum_win')) c.summary.only_between = v('st_sum_win');
   if (v('st_window')) c.only_between = v('st_window'); else delete c.only_between;
   c.email = {...(c.email||{}), enabled: $('#st_em').checked, from: v('st_from'), to: v('st_to') || v('st_from')};
   c.search_defaults = {...(c.search_defaults||{}), match: list('st_match'), exclude: list('st_excl'), min_price: num('st_min'), alert_new: $('#st_new').checked};

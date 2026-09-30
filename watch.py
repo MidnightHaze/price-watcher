@@ -7,6 +7,7 @@ Test a shop search:  python watch.py --search "geek zone"
 Compare with imports: python watch.py --compare
 Show price history:  python watch.py --history <url>
 Send a test alert:   python watch.py --test-alert
+Send the summary:    python watch.py --summary
 
 Reads watchlist.yaml, checks each product, stores results in history.db,
 and alerts (ntfy and/or email) only when something changes.
@@ -990,6 +991,7 @@ def run(force=False):
         searches = [s for s in searches
                     if is_due(con, "search:" + (s.get("name") or s["shop"]), s, cfg, now)]
     if not items and not searches:
+        maybe_summary(cfg, con, now)
         con.close()
         return  # nothing due yet; stay quiet so the log isn't flooded every 15 minutes
     log(f"Checking {len(items)} items and {len(searches)} shop searches")
@@ -1008,7 +1010,59 @@ def run(force=False):
 
     run_searches(cfg, searches, con, pause, now)
     compare_alerts(cfg, con)
+    maybe_summary(cfg, con, now)
     con.close()
+
+
+# --------------------------------------------------------------------------
+# Summary: one message with everything, on its own schedule
+# --------------------------------------------------------------------------
+
+def build_summary(cfg, con, limit=15):
+    """Cheapest listing per comparison group, then everything in stock now."""
+    lines = []
+    groups = compare_groups(cfg, con)
+    if groups:
+        lines.append("**Cheapest per product** (landed rand)")
+        for name, listed in groups.items():
+            if not listed:
+                lines.append(f"{name}: nothing listed")
+                continue
+            best = listed[0]
+            stocked = [x for x in listed if x["in_stock"]]
+            lines.append(f"{name}: {money(best['landed'])} at {best['shop']}"
+                         f"{'' if best['in_stock'] else ' (out)'}"
+                         + (f", in stock from {money(stocked[0]['landed'])} at {stocked[0]['shop']}"
+                            if stocked and stocked[0] is not best else ""))
+        lines.append("")
+    rows = [r for r in latest_listings(con) if r[2]]
+    rows.sort(key=lambda r: landed_zar(r[1], r[0], cfg) or 0)
+    lines.append(f"**In stock now ({len(rows)})**")
+    for url, price, _, title, note in rows[:limit]:
+        pre = " pre-order" if note == "pre-order" else ""
+        lines.append(f"{money(price, currency_for(url))} {shop_for(url)[0]}{pre}: {(title or url)[:70]}")
+    if len(rows) > limit:
+        lines.append(f"...and {len(rows) - limit} more (see the GUI)")
+    total = con.execute("SELECT COUNT(*) FROM state WHERE url LIKE 'http%' AND price IS NOT NULL").fetchone()[0]
+    lines.append("")
+    lines.append(f"Tracking {total} products.")
+    return "\n".join(lines)
+
+
+def send_summary(cfg, con):
+    notify(cfg, "Price watcher summary", build_summary(cfg, con))
+    log("Sent summary")
+
+
+def maybe_summary(cfg, con, now):
+    """Send the summary when its schedule (summary: every / only_between) says so."""
+    sched = cfg.get("summary") or {}
+    if not sched or sched.get("enabled") is False:
+        return
+    if is_due(con, "summary", {"every": sched.get("every", "1d"),
+                               "only_between": sched.get("only_between")}, {}, now):
+        mark_run(con, "summary", now)
+        send_summary(cfg, con)
 
 
 def history(url):
@@ -1038,6 +1092,7 @@ def main():
     ap.add_argument("--compare", action="store_true", help="show SA and import prices side by side, in rand")
     ap.add_argument("--history", metavar="URL")
     ap.add_argument("--test-alert", action="store_true")
+    ap.add_argument("--summary", action="store_true", help="send the summary of everything now")
     ap.add_argument("--all", action="store_true", help="check everything now, ignoring each entry's schedule")
     a = ap.parse_args()
 
@@ -1061,6 +1116,10 @@ def main():
         print_compare(cfg, con)
     elif a.history:
         history(a.history)
+    elif a.summary:
+        con = db()
+        send_summary(load_config(), con)
+        print("Sent.")
     elif a.test_alert:
         notify(load_config(), "Price watcher test", "If you can read this, alerts work.")
         print("Sent.")
