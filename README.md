@@ -81,14 +81,31 @@ some drops as in-store only, and the watcher treats those as not buyable.
 4. Check alerts work: `.venv\Scripts\python watch.py --test-alert`
 5. Check a product parses: `.venv\Scripts\python watch.py --test <url>`
    and a shop search: `.venv\Scripts\python watch.py --search "geek zone"`
-6. Schedule it every 2 hours:
+6. Schedule it:
    `powershell -ExecutionPolicy Bypass -File .\install_task.ps1`
-   (add `-Hours 1` for hourly).
+   The task wakes every 15 minutes and checks only what is due (see below).
+
+## Each shop and item on its own schedule
+
+Every item and shop search can have its own timing, set on its edit form in
+the GUI or in `watchlist.yaml`:
+
+```yaml
+  - name: Geek Zone
+    every: 30m                  # 15m, 30m, 1h, 2h, 6h, 1d ...
+    only_between: 07:00-23:00   # optional; can cross midnight (22:00-06:00)
+```
+
+Anything without `every` uses `default_every` (2h unless you change it on the
+Settings page). Each shop can also have its own `match`, `exclude` and
+`min_price`, which decide which of its products count.
 
 ## Everyday use
 
 - Add products by pasting URLs into `watchlist.yaml`.
-- `python watch.py` runs one check now. Output also goes to `watch.log`.
+- `python watch.py` checks whatever is due. `python watch.py --all` checks
+  everything now (same as the GUI's *Check everything now*). Output also goes
+  to `watch.log`.
 - `python watch.py --history <url>` shows every price and stock change seen,
   plus the lowest and highest price, which helps spot fake "sales".
 

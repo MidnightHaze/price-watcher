@@ -1,6 +1,7 @@
 """Price and restock watcher for a small personal watchlist.
 
-Run once:            python watch.py
+Run what's due:      python watch.py        (each item/shop has its own "every")
+Check everything:    python watch.py --all
 Test one URL:        python watch.py --test <url>
 Test a shop search:  python watch.py --search "geek zone"
 Compare with imports: python watch.py --compare
@@ -546,6 +547,9 @@ def db():
         CREATE TABLE IF NOT EXISTS seen (
             url TEXT PRIMARY KEY, search TEXT, first_seen TEXT, title TEXT
         );
+        CREATE TABLE IF NOT EXISTS runs (
+            key TEXT PRIMARY KEY, last_run TEXT
+        );
         """
     )
     return con
@@ -866,14 +870,13 @@ def save_failure(con, cfg, name, url, error, prev):
                f"{name or url} has failed {fails} checks in a row: {error}", url)
 
 
-def run_searches(cfg, con, pause):
+def run_searches(cfg, searches, con, pause, now):
     """Scan whole shops for matching products, e.g. every 30th anniversary listing."""
     defaults = cfg.get("search_defaults") or {}
-    for s in cfg.get("searches") or []:
-        if not s or s.get("paused"):
-            continue
+    for s in searches:
         s = {**defaults, **s}
         name = s.get("name") or s["shop"]
+        mark_run(con, "search:" + name, now)
         pause()
         try:
             found = search_shop(s, pause)
@@ -909,7 +912,64 @@ def run_searches(cfg, con, pause):
             save(con, cfg, item, url, name, res, prev)
 
 
-def run():
+# --------------------------------------------------------------------------
+# Scheduling: each item and shop can have its own "every" and "only_between"
+# --------------------------------------------------------------------------
+
+DEFAULT_EVERY = "2h"
+SLACK_MINUTES = 5  # the scheduled task's start time wobbles a little
+
+
+def parse_every(value):
+    """'15m', '2h', '1d' or a number of minutes -> minutes."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([mhd]?)\w*\s*", str(value).lower())
+    if not m:
+        raise ValueError(f"can't read 'every: {value}' (use e.g. 30m, 2h or 1d)")
+    return float(m.group(1)) * {"": 1, "m": 1, "h": 60, "d": 1440}[m.group(2)]
+
+
+def in_window(spec, now):
+    """'08:00-22:00' -> is now inside it? Windows may cross midnight ('22:00-06:00')."""
+    if not spec:
+        return True
+    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d\d))?\s*-\s*(\d{1,2})(?::(\d\d))?\s*", str(spec))
+    if not m:
+        raise ValueError(f"can't read 'only_between: {spec}' (use e.g. 08:00-22:00)")
+    start = int(m.group(1)) * 60 + int(m.group(2) or 0)
+    end = int(m.group(3)) * 60 + int(m.group(4) or 0)
+    t = now.hour * 60 + now.minute
+    return start <= t < end if start <= end else (t >= start or t < end)
+
+
+def is_due(con, key, entry, cfg, now):
+    """Whether an item or shop search should be checked on this run."""
+    try:
+        if not in_window(entry.get("only_between") or cfg.get("only_between"), now):
+            return False
+        every = parse_every(entry.get("every") or cfg.get("default_every") or DEFAULT_EVERY)
+    except ValueError as e:
+        log(f"{key}: {e}; using every {DEFAULT_EVERY}")
+        every = parse_every(DEFAULT_EVERY)
+    row = con.execute("SELECT last_run FROM runs WHERE key=?", (key,)).fetchone()
+    if not row:
+        return True
+    elapsed = (now - datetime.fromisoformat(row[0])).total_seconds() / 60
+    return elapsed >= every - SLACK_MINUTES
+
+
+def mark_run(con, key, now):
+    con.execute("INSERT INTO runs (key, last_run) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET last_run=excluded.last_run",
+                (key, now.isoformat(timespec="seconds")))
+    con.commit()
+
+
+def run(force=False):
+    """One pass. Without force, only items and shops whose time has come are checked."""
     cfg = load_config()
     con = db()
     con.row_factory = sqlite3.Row
@@ -922,11 +982,21 @@ def run():
             time.sleep(random.uniform(*delay))
         started[0] = True
 
+    now = datetime.now()
     items = [i for i in cfg["items"] if i and i.get("url") and not i.get("paused")]
-    log(f"Checking {len(items)} items and {len(cfg.get('searches') or [])} shop searches")
+    searches = [s for s in cfg.get("searches") or [] if s and not s.get("paused")]
+    if not force:
+        items = [i for i in items if is_due(con, "item:" + i["url"].strip(), i, cfg, now)]
+        searches = [s for s in searches
+                    if is_due(con, "search:" + (s.get("name") or s["shop"]), s, cfg, now)]
+    if not items and not searches:
+        con.close()
+        return  # nothing due yet; stay quiet so the log isn't flooded every 15 minutes
+    log(f"Checking {len(items)} items and {len(searches)} shop searches")
 
     for item in items:
         url = item["url"].strip()
+        mark_run(con, "item:" + url, now)
         pause()
         prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
         try:
@@ -936,7 +1006,7 @@ def run():
             continue
         save(con, cfg, item, url, shop, res, prev)
 
-    run_searches(cfg, con, pause)
+    run_searches(cfg, searches, con, pause, now)
     compare_alerts(cfg, con)
     con.close()
 
@@ -968,6 +1038,7 @@ def main():
     ap.add_argument("--compare", action="store_true", help="show SA and import prices side by side, in rand")
     ap.add_argument("--history", metavar="URL")
     ap.add_argument("--test-alert", action="store_true")
+    ap.add_argument("--all", action="store_true", help="check everything now, ignoring each entry's schedule")
     a = ap.parse_args()
 
     if a.test:
@@ -994,7 +1065,7 @@ def main():
         notify(load_config(), "Price watcher test", "If you can read this, alerts work.")
         print("Sent.")
     else:
-        run()
+        run(force=a.all)
 
 
 if __name__ == "__main__":

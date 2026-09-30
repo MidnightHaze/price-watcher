@@ -101,7 +101,7 @@ def run_now():
         return
     run_state["running"] = True
     try:
-        watch.run()
+        watch.run(force=True)  # the button means everything, now
         run_state["last"] = "ok"
     except Exception as e:
         watch.log(f"Run failed: {e}")
@@ -317,6 +317,26 @@ function compareView(){
     <button class="btn" onclick="saveCfg()">Save groups</button></div></div>`;
 }
 
+// ---------- Schedules (shared by items and shops) ----------
+const EVERY = ['15m','30m','1h','2h','4h','6h','12h','1d'];
+const everyLabel = v => ({m:' min',h:' h',d:' day'})[v.slice(-1)] ? v.slice(0,-1) + ({m:' min',h:' h',d:' day'})[v.slice(-1)] : v;
+function scheduleFields(p, e){
+  const def = S.config.default_every || '2h';
+  const opts = ['', ...EVERY, ...(e.every && !EVERY.includes(String(e.every)) ? [String(e.every)] : [])];
+  return `<label>Check every<select id="${p}_every">${opts.map(v => `<option value="${v}" ${v===String(e.every||'')?'selected':''}>${v ? everyLabel(v) : 'default (' + everyLabel(def) + ')'}</option>`).join('')}</select></label>
+    <label>Only between (optional)<input id="${p}_window" value="${esc(e.only_between)}" placeholder="e.g. 07:00-23:00"></label>`; }
+function readSchedule(p, x){
+  const every = $('#' + p + '_every').value, win = $('#' + p + '_window').value.trim();
+  if (win && !/^\s*\d{1,2}(:\d\d)?\s*-\s*\d{1,2}(:\d\d)?\s*$/.test(win)) throw new Error('"Only between" should look like 07:00-23:00');
+  if (every) x.every = every; else delete x.every;
+  if (win) x.only_between = win; else delete x.only_between;
+  return x; }
+const scheduleText = x => [x.every ? 'every ' + everyLabel(String(x.every)) : '', x.only_between ? x.only_between : ''].filter(Boolean).join(', ');
+// Start from the entry being edited so settings the form doesn't show (set in watchlist.yaml) survive a save.
+function base(edit, formKeys){
+  const x = {...(edit || {})}; delete x.index; delete x.adapter_hint;
+  formKeys.forEach(k => delete x[k]); return x; }
+
 // ---------- My items ----------
 function items(){
   const it = S.config.items || [];
@@ -327,6 +347,7 @@ function items(){
       <label>Name (optional)<input id="i_name" value="${esc(e.name)}"></label>
       <label>Alert at or below price (shop's currency)<input id="i_target" type="number" step="0.01" value="${esc(e.target_price)}"></label>
       <label>Reader<select id="i_adapter">${['','shopify','woocommerce','target','html','browser'].map(a => `<option value="${a}" ${a===(e.adapter||'')?'selected':''}>${a||'automatic'}</option>`).join('')}</select></label>
+      ${scheduleFields('i', e)}
       <label class="check"><input type="checkbox" id="i_restock" ${e.restock !== false ? 'checked' : ''}>Alert when back in stock</label>
       <label class="check"><input type="checkbox" id="i_drop" ${e.any_price_drop ? 'checked' : ''}>Alert on every price drop</label>
       <label class="check"><input type="checkbox" id="i_paused" ${e.paused ? 'checked' : ''}>Paused</label>
@@ -338,19 +359,20 @@ function items(){
     <div class="card"><h2>Watched product pages (${it.length})</h2><div class="scroll"><table>
     <tr><th>Name</th><th>Shop</th><th class="num">Alert price</th><th>Options</th><th></th></tr>
     ${it.map((x,i) => `<tr><td><a href="${esc(x.url)}" target="_blank">${esc(x.name || x.url)}</a></td><td>${esc(new URL(x.url).hostname.replace('www.',''))}</td>
-      <td class="num">${x.target_price ?? ''}</td><td class="muted">${[x.restock === false ? '' : 'restock', x.any_price_drop ? 'every drop' : '', x.adapter || '', x.paused ? 'paused' : ''].filter(Boolean).join(', ')}</td>
+      <td class="num">${x.target_price ?? ''}</td><td class="muted">${[x.restock === false ? '' : 'restock', x.any_price_drop ? 'every drop' : '', x.adapter || '', scheduleText(x), x.paused ? 'paused' : ''].filter(Boolean).join(', ')}</td>
       <td style="white-space:nowrap"><button class="btn sec" onclick="editItem={...S.config.items[${i}],index:${i}};render();scrollTo(0,0)">Edit</button>
       <button class="danger" onclick="if(confirm('Remove this item?')){S.config.items.splice(${i},1);saveCfg('Removed')}">Remove</button></td></tr>`).join('')}
     </table></div></div>`;
 }
 function readItem(){
-  const x = {url: $('#i_url').value.trim(), name: $('#i_name').value.trim() || undefined};
+  const x = {...base(editItem, ['url','name','target_price','restock','any_price_drop','adapter','paused']),
+    url: $('#i_url').value.trim(), name: $('#i_name').value.trim() || undefined};
   const t = $('#i_target').value; if (t) x.target_price = Number(t);
   if (!$('#i_restock').checked) x.restock = false;
   if ($('#i_drop').checked) x.any_price_drop = true;
   if ($('#i_adapter').value) x.adapter = $('#i_adapter').value;
   if ($('#i_paused').checked) x.paused = true;
-  return x; }
+  return readSchedule('i', x); }
 async function testItem(){
   const x = readItem(); if (!x.url) return toast('Paste a link first');
   $('#i_result').innerHTML = 'Checking…';
@@ -361,7 +383,7 @@ async function testItem(){
     if (!$('#i_name').value && r.title) $('#i_name').value = r.title;
   } catch(e) { $('#i_result').innerHTML = `<span class="err">Couldn't read it: ${esc(e.message)}</span>`; } }
 async function saveItem(){
-  const x = readItem(); if (!x.url) return toast('Paste a link first');
+  let x; try { x = readItem(); } catch(e) { return toast(e.message); } if (!x.url) return toast('Paste a link first');
   S.config.items = S.config.items || [];
   if (editItem?.index != null) S.config.items[editItem.index] = x; else S.config.items.push(x);
   editItem = null; await saveCfg('Saved to watchlist'); }
@@ -386,7 +408,10 @@ function shops(){
       <label>Prices are in<select id="s_cur">${['ZAR','USD','EUR','GBP'].map(c => `<option ${c===cur?'selected':''}>${c}</option>`).join('')}</select></label>
       <label class="wide">${TARGET_HELP[e.type]}<textarea id="s_targets">${esc(targets)}</textarea></label>
       ${e.type === 'listing' ? `<label>Only product links containing (optional)<input id="s_link" value="${esc(e.link_pattern)}" placeholder="/products/"></label>` : ''}
-      <label>Must also match (optional, overrides defaults)<input id="s_match" value="${esc((e.match||[]).join(', '))}" placeholder="e.g. pok[eé]mon, 30th"></label>
+      <label>Only products matching all of (optional, overrides Settings)<input id="s_match" value="${esc([].concat(e.match||[]).join(', '))}" placeholder="e.g. pok[eé]mon, 30th"></label>
+      <label>Skip products matching (optional, overrides Settings)<input id="s_excl" value="${esc([].concat(e.exclude||[]).join(', '))}" placeholder="e.g. funko, japanese"></label>
+      <label>Ignore anything cheaper than (optional)<input id="s_min" type="number" value="${esc(e.min_price)}" placeholder="${esc(S.config.search_defaults?.min_price ?? '')}"></label>
+      ${scheduleFields('s', e)}
       <label class="check"><input type="checkbox" id="s_paused" ${e.paused ? 'checked' : ''}>Paused</label>
     </div>
     <div class="row"><button class="btn sec" onclick="detect()">Detect platform</button>
@@ -395,9 +420,9 @@ function shops(){
       ${editSearch ? '<button class="btn sec" onclick="editSearch=null;render()">Cancel</button>' : ''}</div>
     <div id="s_result" class="result"></div></div>
     <div class="card"><h2>Shops being scanned (${ss.length})</h2><div class="scroll"><table>
-    <tr><th>Name</th><th>Reads with</th><th>Looks at</th><th></th></tr>
+    <tr><th>Name</th><th>Reads with</th><th>Looks at</th><th>Schedule</th><th></th></tr>
     ${ss.map((x,i) => `<tr><td><a href="${esc(x.shop)}" target="_blank">${esc(x.name || x.shop)}</a> ${x.paused ? '<span class="chip">paused</span>' : ''}</td>
-      <td class="muted">${esc(x.type)}</td><td class="muted">${esc([].concat(x[TARGET_KEY[x.type]] ?? []).join(', ')).slice(0,120)}</td>
+      <td class="muted">${esc(x.type)}</td><td class="muted">${esc([].concat(x[TARGET_KEY[x.type]] ?? []).join(', ')).slice(0,120)}</td><td class="muted">${esc(scheduleText(x) || 'default')}</td>
       <td style="white-space:nowrap"><button class="btn sec" onclick="editSearch={...S.config.searches[${i}],index:${i}};render();scrollTo(0,0)">Edit</button>
       <button class="danger" onclick="if(confirm('Stop scanning this shop?')){S.config.searches.splice(${i},1);saveCfg('Removed')}">Remove</button></td></tr>`).join('')}
     </table></div></div>`;
@@ -405,14 +430,17 @@ function shops(){
 function safeHost(u){ try { return new URL(u.includes('://') ? u : 'https://' + u).hostname.replace(/^www\./,''); } catch(e) { return ''; } }
 function readSearch(){
   const type = $('#s_type').value, key = TARGET_KEY[type];
-  const x = {name: $('#s_name').value.trim() || undefined, shop: $('#s_shop').value.trim(), type};
+  const x = {...base(editSearch, ['name','shop','type','collection','query','listing','link_pattern','match','exclude','min_price','paused']),
+    name: $('#s_name').value.trim() || undefined, shop: $('#s_shop').value.trim(), type};
   const t = $('#s_targets').value.split('\n').map(s => s.trim()).filter(Boolean);
   if (t.length) x[key] = t.length === 1 && key !== 'listing' ? t[0] : t;
   if ($('#s_link')?.value) x.link_pattern = $('#s_link').value.trim();
   const m = $('#s_match').value.split(',').map(s => s.trim()).filter(Boolean); if (m.length) x.match = m;
+  const ex = $('#s_excl').value.split(',').map(s => s.trim()).filter(Boolean); if (ex.length) x.exclude = ex;
+  if ($('#s_min').value !== '') x.min_price = Number($('#s_min').value);
   if ($('#s_paused').checked) x.paused = true;
   if (x.shop && !x.shop.includes('://')) x.shop = 'https://' + x.shop;
-  return x; }
+  return readSchedule('s', x); }
 async function detect(){
   const x = readSearch(); if (!x.shop) return toast('Enter the shop link first');
   $('#s_result').innerHTML = 'Detecting…';
@@ -429,7 +457,7 @@ async function testSearch(){
       <td>${stock(p)}</td><td><a href="${esc(p.url)}" target="_blank">${esc(p.title)}</a></td></tr>`).join('')}</table>`;
   } catch(e) { $('#s_result').innerHTML = `<span class="err">Search failed: ${esc(e.message)}</span>`; } }
 async function saveSearch(){
-  const x = readSearch(); if (!x.shop) return toast('Enter the shop link first');
+  let x; try { x = readSearch(); } catch(e) { return toast(e.message); } if (!x.shop) return toast('Enter the shop link first');
   const host = safeHost(x.shop); S.config.shops = S.config.shops || {};
   const adapter = editSearch?.adapter_hint || S.config.shops[host]?.adapter ||
     ({'shopify-collection':'shopify','shopify-search':'shopify','woocommerce':'woocommerce'}[x.type] || 'html');
@@ -461,10 +489,14 @@ function settings(){
     ${f('im_tax','US sales tax %', im.us_sales_tax_pct ?? 0, 'number', 'step="0.1"')}
     ${f('im_clear','Clearance fee (R)', im.clearance_fee_zar ?? 0, 'number')}
     ${f('im_margin','Alert when importing is cheaper by at least %', im.alert_margin_pct ?? 10, 'number')}</div></div>
+  <div class="card"><h2>Schedule</h2><div class="form">
+    <label>Check items and shops every (unless they set their own)<select id="st_every">${EVERY.map(v => `<option value="${v}" ${v===(c.default_every||'2h')?'selected':''}>${everyLabel(v)}</option>`).join('')}</select></label>
+    ${f('st_window','Only between (optional, for everything)', c.only_between, 'text', 'placeholder="e.g. 07:00-23:00"')}</div>
+    <p class="muted">Each item and shop can set its own time on its edit form. The scheduled task wakes up every 15 minutes and checks whatever is due.</p></div>
   <div class="card"><h2>Politeness</h2><div class="form">
     ${f('st_d1','Wait between requests, from (s)', dl[0], 'number')}${f('st_d2','to (s)', dl[1], 'number')}
     ${f('st_fail','Tell me after this many failures in a row', c.alert_after_failures ?? 6, 'number')}</div>
-    <p class="muted">How often it runs is set by the scheduled task (install_task.ps1 -Hours N).</p></div>
+</div>
   <div class="row"><button class="btn" onclick="saveSettings().then(()=>toast('Settings saved'))">Save settings</button></div>`;
 }
 async function saveSettings(){
@@ -472,6 +504,8 @@ async function saveSettings(){
   const list = id => v(id).split(',').map(s => s.trim()).filter(Boolean);
   c.ntfy = {...(c.ntfy||{}), topic: v('st_topic')};
   c.discord = {...(c.discord||{}), webhook: v('st_discord')};
+  c.default_every = v('st_every');
+  if (v('st_window')) c.only_between = v('st_window'); else delete c.only_between;
   c.email = {...(c.email||{}), enabled: $('#st_em').checked, from: v('st_from'), to: v('st_to') || v('st_from')};
   c.search_defaults = {...(c.search_defaults||{}), match: list('st_match'), exclude: list('st_excl'), min_price: num('st_min'), alert_new: $('#st_new').checked};
   c.import = {...(c.import||{}), shipping_per_item: num('im_ship'), duty_pct: num('im_duty'), card_fee_pct: num('im_card'),

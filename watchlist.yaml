@@ -12,6 +12,11 @@ email:
   # from / to addresses go in secrets.yaml. The Gmail app password goes in the
   # WATCHER_GMAIL_APP_PASSWORD environment variable.
 
+# How often to check anything that doesn't set its own "every" (15m, 30m, 1h, 2h, 1d ...).
+# only_between limits all checks to those hours; items and shops can override both.
+default_every: 2h
+# only_between: 07:00-23:00
+
 delay_seconds: [4, 10]      # random pause between requests, to be polite
 alert_after_failures: 6     # tell me if a page can't be read this many times in a row
 
@@ -22,7 +27,9 @@ alert_after_failures: 6     # tell me if a page can't be read this many times in
 #   restock:         alert when it comes back in stock (default: true)
 #   any_price_drop:  alert on every drop, not just below target (default: false)
 #   paused:          true to skip without deleting
-#   adapter:         force a parser: shopify | woocommerce | html | browser
+#   adapter:         force a parser: shopify | woocommerce | target | html | browser
+#   every:           how often to check this one, e.g. 30m, 2h, 1d (default: default_every)
+#   only_between:    only check within these hours, e.g. 07:00-23:00
 items:
   # Toys R Us SA (Magento)
   - url: https://www.toysrus.co.za/pok-mon-mega-evolution-pitch-black-3-pack-blister-3011608
@@ -104,6 +111,7 @@ compare:
 #   type:      shopify-collection | shopify-search | woocommerce | listing
 #   collection / query / listing:  what to scan (see the examples)
 #   match, exclude, min_price, alert_new, restock, any_price_drop: override the defaults below
+#   every, only_between: this shop's own schedule (as for items)
 # ---------------------------------------------------------------------------
 search_defaults:
   match: ["pok[eé]mon", "30th|celebration|anniversary"]   # all must match title or URL
@@ -170,6 +178,7 @@ searches:
     shop: https://www.geek-zone.co.za
     type: woocommerce
     query: 30th
+    every: 1h                     # example: check this shop more often
 
   - name: The Geek Home
     shop: https://www.geekhome.co.za
