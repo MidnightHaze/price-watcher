@@ -224,9 +224,8 @@ searches:
   # Found by web search on 2 Oct 2026
   - name: Nintendo SA
     shop: https://www.nintendo.co.za
-    type: listing                 # its search index says "available" for pages that are gone; read the pages
-    link_pattern: /products/
-    listing: https://www.nintendo.co.za/search?q=30th
+    type: shopify-collection      # the 30th collection; new 30th products show up here
+    collection: pokemon-tcg-30th-celebration
     every: 5m
 
   - name: Weebforce
