@@ -72,6 +72,9 @@ def log(msg):
 def get(url, **kw):
     r = requests.get(url, headers=HEADERS, timeout=30, **kw)
     r.raise_for_status()
+    # requests assumes Latin-1 when the server names no charset; shop pages are UTF-8.
+    if "charset" not in r.headers.get("content-type", "").lower():
+        r.encoding = "utf-8"
     return r
 
 
@@ -252,6 +255,11 @@ def parse_html(page):
             res.in_stock = stock_from_text(page)
     if not res.note and re.search(r"pre-?order now|available for pre-?order", page, re.I):
         res.note = "pre-order"
+    if res.in_stock and res.note == "pre-order" and re.search(
+            r"notify me when (it'?s )?(back )?in stock", re.sub(r"<[^>]+>", " ", page), re.I):
+        # Marked PreOrder in the hidden data, but the page offers "notify me" instead of a
+        # buy button (e.g. Multiverse): pre-orders are full.
+        res.in_stock = False
     return res
 
 
@@ -959,7 +967,7 @@ def is_due(con, key, entry, cfg, now):
     if not row:
         return True
     elapsed = (now - datetime.fromisoformat(row[0])).total_seconds() / 60
-    return elapsed >= every - SLACK_MINUTES
+    return elapsed >= every - min(SLACK_MINUTES, every / 4)
 
 
 def mark_run(con, key, now):

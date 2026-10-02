@@ -14,7 +14,7 @@ email:
 
 # How often to check anything that doesn't set its own "every" (15m, 30m, 1h, 2h, 1d ...).
 # only_between limits all checks to those hours; items and shops can override both.
-default_every: 2h
+default_every: 10m          # Booster Bundle release week: check often
 # only_between: 07:00-23:00
 
 # A message with everything: cheapest per product and all that's in stock.
@@ -23,7 +23,7 @@ summary:
   every: 1d
   only_between: 08:00-10:00
 
-delay_seconds: [4, 10]      # random pause between requests, to be polite
+delay_seconds: [3, 7]        # random pause between requests, to be polite
 alert_after_failures: 6     # tell me if a page can't be read this many times in a row
 
 # Per item:
@@ -40,16 +40,19 @@ items:
   # Toys R Us SA (Magento)
   - url: https://www.toysrus.co.za/pok-mon-mega-evolution-pitch-black-3-pack-blister-3011608
     name: Pitch Black 3-pack blister (TRU)
+    paused: true                  # not 30th
     target_price: 330
 
   # Toy Kingdom (Shopify)
   - url: https://www.toykingdom.co.za/products/pokemon-mega-lucario-ex-league-battle-deck-pok-10-10360-101
     name: Mega Lucario ex League Battle Deck (TK)
+    paused: true                  # not 30th
     target_price: 750
 
   # EKD Online (WooCommerce)
   - url: https://ekdonline.com/product/pokemon-tcg-mega-evolution-pitch-black-elite-trainer-box-etb/
     name: Pitch Black ETB (EKD)
+    paused: true                  # not 30th
     target_price: 1800
 
   # --- US shops (prices in USD). None ship to South Africa: you need a US
@@ -120,8 +123,11 @@ compare:
 #   every, only_between: this shop's own schedule (as for items)
 # ---------------------------------------------------------------------------
 search_defaults:
-  match: ["pok[eé]mon", "30th|celebration|anniversary"]   # all must match title or URL
-  exclude: ["holofoil", "funko", "only for", "reserved"]  # skips single cards and reserved listings
+  match: ["pok[eé]mon", "30th"]                          # all must match title or URL
+  # Skips single cards, reserved listings and non-English products.
+  exclude: ["holofoil", "funko", "only for", "reserved",
+            "chinese", "japanese", "korean", "thai", "indonesian", "simplified", "traditional",
+            '\b(jp|jpn|cn|kr|sc|tc)\b']
   min_price: 150                                          # skips single cards
   alert_new: true
   restock: true
@@ -131,11 +137,13 @@ searches:
     shop: https://sealed.aniware.co.za
     type: shopify-collection
     collection: 30th-celebration
+    every: 5m
 
   - name: Geekstop
     shop: https://www.gstopza.co.za
     type: shopify-collection
     collection: all-pokemon-cards
+    every: 5m
 
   - name: Big Bang Shop
     shop: https://bigbangshop.co.za
@@ -166,6 +174,7 @@ searches:
       - https://www.toykingdom.co.za/collections/pokemon
       - https://www.toykingdom.co.za/collections/pokemon?page=2
       - https://www.toykingdom.co.za/collections/pokemon?page=3
+    every: 30m
 
   - name: Toys R Us
     shop: https://www.toysrus.co.za
@@ -174,34 +183,74 @@ searches:
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=2
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=3
+    every: 30m
 
   - name: EKD Online
     shop: https://ekdonline.com
     type: woocommerce
     query: 30th
+    every: 5m
 
   - name: Geek Zone
     shop: https://www.geek-zone.co.za
     type: woocommerce
     query: 30th
-    every: 1h                     # example: check this shop more often
+    every: 5m
 
   - name: The Geek Home
     shop: https://www.geekhome.co.za
     type: woocommerce
     query: [30th, celebration]
+    every: 30m
 
   - name: Wizards Books and Games
     shop: https://wizardsworld.co.za
     type: woocommerce
     query: [30th, celebration]
+    every: 30m
 
   - name: Poke Store
     shop: https://pokestore.co.za
     type: woocommerce
     query: 30th
+    every: 5m
 
   - name: Rocket Grunt TCG
     shop: https://rocketgrunttcg.co.za
     type: woocommerce
     query: 30th
+    every: 5m
+
+  # Found by web search on 2 Oct 2026
+  - name: Nintendo SA
+    shop: https://www.nintendo.co.za
+    type: listing                 # its search index says "available" for pages that are gone; read the pages
+    link_pattern: /products/
+    listing: https://www.nintendo.co.za/search?q=30th
+    every: 5m
+
+  - name: Weebforce
+    shop: https://www.weebforce.co.za
+    type: shopify-search          # 10 results per query and lots of party stock, so specific queries
+    query:
+      - 30th celebration elite trainer box
+      - 30th celebration booster bundle
+      - 30th celebration ex box
+      - 30th celebration mini tin
+      - 30th celebration poster collection
+      - 30th celebration binder
+    every: 5m
+
+  - name: Mithril Vault
+    shop: https://mithrilvault.co.za
+    type: shopify-search
+    query: [30th celebration]
+    match: ["30th"]               # titles here don't say "Pokemon"
+    every: 5m
+
+  - name: Multiverse
+    shop: https://multi-verse.co.za
+    type: listing                 # not Shopify JSON; read the 30th collection page
+    listing: https://multi-verse.co.za/collections/30th-celebration
+    link_pattern: /products/30th-celebration-   # sealed products only, not the singles
+    match: ["30th"]
