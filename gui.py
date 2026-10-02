@@ -394,10 +394,10 @@ async function saveItem(){
   editItem = null; await saveCfg('Saved to watchlist'); }
 
 // ---------- Shops ----------
-const TARGET_KEY = {'shopify-collection':'collection','shopify-search':'query','woocommerce':'query','listing':'listing'};
+const TARGET_KEY = {'shopify-collection':'collection','shopify-search':'query','woocommerce':'query','listing':'listing','takealot':'query'};
 const TARGET_HELP = {'shopify-collection':'Collection names, one per line (the part after /collections/ in the link)',
   'shopify-search':'Search words, one per line (each returns at most 10 products)',
-  'woocommerce':'Search words, one per line','listing':'Category or search page links, one per line'};
+  'woocommerce':'Search words, one per line','takealot':'Search words, one per line','listing':'Category or search page links, one per line'};
 function shops(){
   const ss = S.config.searches || [];
   const e = editSearch ?? {type:'woocommerce'};

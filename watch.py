@@ -520,7 +520,35 @@ def search_listing(s, pause):
     return found
 
 
+def search_takealot(s, pause):
+    """Takealot's own search API. Buyable = an offer you can add to cart now (Takealot's
+    warehouse or a marketplace seller who ships in a few days)."""
+    found = {}
+    for i, q in enumerate(as_list(s.get("query"))):
+        if i:
+            pause()
+        data = get("https://api.takealot.com/rest/v-1-14-0/searches/products",
+                   params={"qsearch": q}).json()
+        for r in ((data.get("sections") or {}).get("products") or {}).get("results") or []:
+            pv = r.get("product_views") or {}
+            core, buy = pv.get("core") or {}, pv.get("buybox_summary") or {}
+            stock = pv.get("stock_availability_summary") or {}
+            if not core.get("id"):
+                continue
+            url = f"https://www.takealot.com/{core.get('slug', 'product')}/PLID{core['id']}"
+            prices = buy.get("prices") or []
+            status = stock.get("status") or ""
+            res = Result(title=core.get("title"), price=to_price(prices[0]) if prices else None,
+                         in_stock=bool(buy.get("is_add_to_cart_available")),
+                         note="pre-order" if re.search(r"pre-?order", status, re.I) else "",
+                         source="takealot-api")
+            if keep(s, url, res):
+                found[url] = res
+    return found
+
+
 SEARCHERS = {
+    "takealot": search_takealot,
     "shopify-collection": search_shopify_collection,
     "shopify-search": search_shopify_suggest,
     "woocommerce": search_woocommerce,

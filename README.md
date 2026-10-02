@@ -24,7 +24,10 @@ price hits your target.
 | Toys R Us SA | Magento | category pages, then each product page (price meta tag and stock label) |
 | EKD Online, Geek Zone, The Geek Home, Poke Store, Rocket Grunt TCG | WooCommerce | WooCommerce Store API search |
 | Wizards Books and Games | WooCommerce, API returns nothing | normal search page, then each product page |
+| Takealot | own platform | Takealot's search API (in stock = can add to cart now) |
 | Anything else | | schema.org product data, then price meta tags, then Playwright if installed |
+
+Amazon.co.za blocks scripts, so it isn't watched.
 
 Single cards, Funko Pops and reserved listings ("Only for Emily") are
 filtered out by `exclude` and `min_price`.
