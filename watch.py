@@ -8,9 +8,11 @@ Compare with imports: python watch.py --compare
 Show price history:  python watch.py --history <url>
 Send a test alert:   python watch.py --test-alert
 Send the summary:    python watch.py --summary
+Show cinema sessions: python watch.py --cinemas          (or --cinemas "エンドゲーム" to try another film)
 
 Reads watchlist.yaml, checks each product, stores results in history.db,
-and alerts (ntfy and/or email) only when something changes.
+and alerts (ntfy, Discord and/or email) only when something changes. Also watches
+Japanese cinemas for a film's showtimes (the "cinemas" section of watchlist.yaml).
 """
 
 import argparse
@@ -587,6 +589,11 @@ def db():
         CREATE TABLE IF NOT EXISTS runs (
             key TEXT PRIMARY KEY, last_run TEXT
         );
+        CREATE TABLE IF NOT EXISTS showtimes (
+            cinema TEXT, title TEXT, date TEXT, time TEXT, formats TEXT, lang TEXT,
+            seats TEXT, link TEXT, first_seen TEXT, on_sale_at TEXT,
+            PRIMARY KEY (cinema, title, date, time, formats)
+        );
         """
     )
     return con
@@ -950,6 +957,179 @@ def run_searches(cfg, searches, con, pause, now):
 
 
 # --------------------------------------------------------------------------
+# Cinema showtimes in Japan
+# --------------------------------------------------------------------------
+# Each chain's own site builds its timetable with JavaScript, but eiga.com shows
+# every cinema's week as plain HTML: film, format, 字幕/吹替, times, and a ticket
+# link with the seat status once sales open. Cinemas publish about a week ahead
+# and sell seats a few days ahead, so expect nothing until early December.
+
+EIGA = "https://eiga.com"
+# Seat status classes on eiga.com's ticket buttons.
+SEATS = {"ticket1": "seats unknown", "ticket2": "plenty of seats", "ticket3": "seats available",
+         "ticket4": "almost full", "ticket5": "sold out", "ticket6": "not on sale yet",
+         "ticket7": "sales closed"}
+NO_LINK = "no ticket link yet"  # not on sale yet, or sold only at the cinema
+BOOKABLE = {"seats unknown", "plenty of seats", "seats available", "almost full"}
+LANG = {"字幕": "字幕 subtitled", "吹替": "吹替 dubbed", "": "language ?"}
+PREMIUM_RE = r"dolby cinema|screenx|4dx|\b4d\b|imax|mx4d|ultira|tcx|ドルビーシネマ"
+
+
+@dataclass
+class Showing:
+    title: str
+    date: str          # 2026-12-18
+    time: str          # 19:30 (JST)
+    formats: str       # "Dolby Cinema" / "ScreenX" / "" for a standard screen
+    lang: str          # 字幕 (subtitled), 吹替 (dubbed) or ""
+    seats: str         # from SEATS, or NO_LINK
+    link: str | None
+
+
+def eiga_showings(path, movie_re):
+    """Every session of a matching film on a cinema's eiga.com page (path like 13/130201/3016)."""
+    page = get(f"{EIGA}/theater/{path}/").text
+    found = []
+    for title, body in re.findall(
+            r'<div class="movie-schedule"[^>]*data-title="([^"]*)">(.*?)</table>', page, re.S):
+        title = html.unescape(title)
+        if not re.search(movie_re, title, re.I):
+            continue
+        types = [html.unescape(t).strip() for t in re.findall(r'<span class="type-[^"]*">([^<]+)<', body)]
+        lang = next((t for t in types if t in ("字幕", "吹替")), "")
+        if not lang:
+            lang = "吹替" if "吹替" in title else "字幕" if "字幕" in title else ""
+        formats = " ".join(t for t in types if t not in ("字幕", "吹替"))
+        for day, cell in re.findall(r'<td[^>]*data-date="(\d{8})"[^>]*>(.*?)</td>', body, re.S):
+            date = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+            for tag, attrs, at in re.findall(r'<(a|span)\b([^>]*)>\s*(\d{1,2}:\d\d)', cell):
+                cls = re.search(r'\b(ticket\d)\b', attrs)
+                href = re.search(r'href="([^"]+)"', attrs) if tag == "a" else None
+                seats = SEATS.get(cls.group(1), "seats unknown") if cls else NO_LINK
+                found.append(Showing(title, date, at, formats, lang, seats,
+                                     html.unescape(href.group(1)) if href else None))
+    return found
+
+
+def cinema_list(cfg):
+    """Flatten cinemas.groups into one list; each cinema inherits its group's settings."""
+    c = cfg.get("cinemas") or {}
+    out = []
+    for g in c.get("groups") or []:
+        for cin in g.get("cinemas") or []:
+            if cin and cin.get("eiga") and not cin.get("paused"):
+                merged = {**g, **cin, "group": g.get("name", "")}
+                merged["alert_dates"] = [str(d) for d in as_list(merged.get("alert_dates"))]
+                out.append(merged)
+    return out
+
+
+def describe(sessions):
+    """'12/18 Dolby Cinema 字幕: 9:00 (plenty of seats), 12:30 (no ticket link yet)' per format and day."""
+    groups = {}
+    for s in sorted(sessions, key=lambda s: (s.date, s.formats, s.lang, s.time.zfill(5))):
+        groups.setdefault((s.date, s.formats or "standard", LANG.get(s.lang, s.lang)), []).append(s)
+    lines = []
+    for (date, fmt, lang), ss in groups.items():
+        star = "★ " if re.search(PREMIUM_RE, fmt, re.I) else ""
+        times = ", ".join(f"{s.time} ({s.seats})" for s in ss)
+        lines.append(f"{star}{date[5:].replace('-', '/')} {fmt} {lang}: {times}")
+    return lines
+
+
+def check_cinemas(cfg, con, pause):
+    """Read every cinema and alert on what's new. Alerts are bundled into one or two messages."""
+    c = cfg.get("cinemas") or {}
+    movie_re = c.get("movie") or "ドゥームズデイ|doomsday"
+    want_lang = as_list(c.get("language") or ["字幕", ""])  # "" = language not shown
+    now = datetime.now().isoformat(timespec="seconds")
+    urgent, info, links = [], [], []
+
+    for cin in cinema_list(cfg):
+        name, path = cin.get("name") or cin["eiga"], str(cin["eiga"]).strip("/")
+        page_url = f"{EIGA}/theater/{path}/"
+        pause()
+        prev = con.execute("SELECT * FROM state WHERE url=?", (page_url,)).fetchone()
+        try:
+            shows = eiga_showings(path, movie_re)
+        except Exception as e:
+            save_failure(con, cfg, name, page_url, e, prev)
+            continue
+        con.execute("INSERT INTO state (url, fails) VALUES (?, 0) "
+                    "ON CONFLICT(url) DO UPDATE SET fails=0", (page_url,))
+
+        had_any = con.execute("SELECT 1 FROM showtimes WHERE cinema=? LIMIT 1", (path,)).fetchone()
+        new, opened = [], []
+        for s in shows:
+            row = con.execute("SELECT on_sale_at FROM showtimes WHERE cinema=? AND title=? AND date=? "
+                              "AND time=? AND formats=?", (path, s.title, s.date, s.time, s.formats)).fetchone()
+            bookable = s.seats in BOOKABLE
+            if row is None:
+                new.append(s)
+                con.execute("INSERT INTO showtimes VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (path, s.title, s.date, s.time, s.formats, s.lang, s.seats, s.link,
+                             now, now if bookable else None))
+            else:
+                if bookable and row[0] is None:
+                    opened.append(s)
+                con.execute("UPDATE showtimes SET seats=?, link=?, lang=?, on_sale_at=COALESCE(on_sale_at, ?) "
+                            "WHERE cinema=? AND title=? AND date=? AND time=? AND formats=?",
+                            (s.seats, s.link, s.lang, now if bookable else None,
+                             path, s.title, s.date, s.time, s.formats))
+        con.commit()
+
+        target = [s for s in shows if s.date in cin["alert_dates"]]
+        log(f"{'cinema':22} {name}: {len(shows)} sessions, {len(target)} on "
+            f"{', '.join(d[5:] for d in cin['alert_dates']) or 'no alert dates'}")
+
+        hot = [s for s in new + opened if s.date in cin["alert_dates"] and s.lang in want_lang]
+        if hot:
+            # Show the whole day for the alert dates, so you can compare formats and seats.
+            urgent.append(f"**{name}** ({cin['group']})\n" + "\n".join(describe(target)))
+            premium = [s for s in hot if s.link and re.search(PREMIUM_RE, s.formats, re.I)]
+            links.extend(s.link for s in premium + hot if s.link)
+            links.append(page_url)
+        elif shows and not had_any:
+            dates = sorted({s.date[5:].replace("-", "/") for s in shows})
+            langs = sorted({LANG.get(s.lang, s.lang) for s in shows})
+            info.append(f"**{name}** ({cin['group']}): on the schedule for {', '.join(dates)} "
+                        f"({', '.join(langs)})")
+        elif new and any(s.date in cin["alert_dates"] for s in new):
+            info.append(f"**{name}** ({cin['group']}): new sessions on your dates, but not "
+                        f"{'/'.join(l for l in want_lang if l)}\n" + "\n".join(describe(new)))
+
+    label = c.get("label") or "Doomsday"
+    if urgent:
+        title = f"{label} showtimes: {len(urgent)} cinema{'s' if len(urgent) > 1 else ''}"
+        log(f"ALERT {title}")
+        notify(cfg, title, "\n\n".join(urgent)[:3900], links[0] if links else None, urgent=True)
+    if info:
+        title = f"{label}: cinema update"
+        log(f"ALERT {title}")
+        notify(cfg, title, "\n".join(info)[:3900], None)
+
+
+def print_cinemas(cfg, movie_re=None):
+    """Dry run: show what each cinema lists, without saving or alerting."""
+    c = cfg.get("cinemas") or {}
+    movie_re = movie_re or c.get("movie") or "ドゥームズデイ|doomsday"
+    for i, cin in enumerate(cinema_list(cfg)):
+        if i:
+            time.sleep(random.uniform(*cfg.get("delay_seconds", [3, 7])))
+        name = cin.get("name") or cin["eiga"]
+        try:
+            shows = eiga_showings(str(cin["eiga"]).strip("/"), movie_re)
+        except Exception as e:
+            print(f"{name}: FAILED ({e})")
+            continue
+        print(f"{name} ({cin['group']}): {len(shows)} sessions")
+        for title in sorted({s.title for s in shows}):
+            print(f"  {title}")
+            for line in describe([s for s in shows if s.title == title]):
+                print(f"    {line}")
+
+
+# --------------------------------------------------------------------------
 # Scheduling: each item and shop can have its own "every" and "only_between"
 # --------------------------------------------------------------------------
 
@@ -1026,11 +1206,13 @@ def run(force=False):
         items = [i for i in items if is_due(con, "item:" + i["url"].strip(), i, cfg, now)]
         searches = [s for s in searches
                     if is_due(con, "search:" + (s.get("name") or s["shop"]), s, cfg, now)]
-    if not items and not searches:
+    cinemas = cinema_list(cfg) and (force or is_due(con, "cinemas", cfg["cinemas"], cfg, now))
+    if not items and not searches and not cinemas:
         maybe_summary(cfg, con, now)
         con.close()
         return  # nothing due yet; stay quiet so the log isn't flooded every 15 minutes
-    log(f"Checking {len(items)} items and {len(searches)} shop searches")
+    log(f"Checking {len(items)} items and {len(searches)} shop searches"
+        + (f" and {len(cinema_list(cfg))} cinemas" if cinemas else ""))
 
     for item in items:
         url = item["url"].strip()
@@ -1045,6 +1227,9 @@ def run(force=False):
         save(con, cfg, item, url, shop, res, prev)
 
     run_searches(cfg, searches, con, pause, now)
+    if cinemas:
+        mark_run(con, "cinemas", now)
+        check_cinemas(cfg, con, pause)
     compare_alerts(cfg, con)
     maybe_summary(cfg, con, now)
     con.close()
@@ -1130,7 +1315,11 @@ def main():
     ap.add_argument("--test-alert", action="store_true")
     ap.add_argument("--summary", action="store_true", help="send the summary of everything now")
     ap.add_argument("--all", action="store_true", help="check everything now, ignoring each entry's schedule")
+    ap.add_argument("--cinemas", nargs="?", const="", metavar="FILM",
+                    help="show each cinema's sessions without saving or alerting (optionally for another film)")
     a = ap.parse_args()
+    # Cinema names are Japanese; don't let a non-UTF-8 console stop the run.
+    sys.stdout.reconfigure(errors="replace")
 
     if a.test:
         shop, res = check(a.test, a.adapter)
@@ -1150,6 +1339,8 @@ def main():
         cfg = load_config()
         con = db()
         print_compare(cfg, con)
+    elif a.cinemas is not None:
+        print_cinemas(load_config(), a.cinemas or None)
     elif a.history:
         history(a.history)
     elif a.summary:

@@ -111,6 +111,27 @@ product in `compare:`, and everything currently in stock. Change it under
 `summary:` in `watchlist.yaml` or on the Settings page, which also has
 *Send summary now*. From the command line: `python watch.py --summary`.
 
+## Cinema showtimes in Japan
+
+The `cinemas` section of `watchlist.yaml` watches Japanese cinemas for a film's
+showtimes (set up for Avengers: Doomsday). The chains' own sites build their
+timetables with JavaScript, so the watcher reads each cinema's page on
+[eiga.com](https://eiga.com/theater/), which lists every chain's week as plain HTML
+with the format (Dolby Cinema, ScreenX, 4DX...), 字幕 subtitled or 吹替 dubbed, and
+the seat status once tickets go on sale.
+
+- A high-priority alert when sessions appear, or tickets open, on a group's
+  `alert_dates` in the wanted `language`. It lists the whole day at that cinema;
+  premium formats are starred.
+- A quiet note the first time the film shows up at a cinema at all.
+- Everything goes out as one message per check, through the same ntfy/Discord/email
+  settings as the price alerts.
+
+To add a cinema, find it on eiga.com and copy the numbers from its URL
+(`eiga.com/theater/13/130201/3016/` becomes `eiga: 13/130201/3016`).
+`python watch.py --cinemas` shows what every cinema lists right now, and
+`python watch.py --cinemas "エンドゲーム"` tries the same thing on a film that's showing.
+
 ## Everyday use
 
 - Add products by pasting URLs into `watchlist.yaml`.

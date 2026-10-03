@@ -259,3 +259,56 @@ searches:
     type: takealot                # Takealot's search API; "in stock" means you can add it to cart now
     query: [pokemon 30th celebration, pokemon tcg 30th, pokemon 30th booster bundle]
     every: 5m
+
+# Cinema showtimes in Japan, read from eiga.com (every chain's timetable as plain HTML,
+# with format, 字幕 subtitled / 吹替 dubbed, and seat status once tickets are on sale).
+# See what a cinema lists right now:  python watch.py --cinemas
+# Alerts: a high-priority message when sessions appear, or tickets go on sale, on a
+# group's alert_dates in the wanted language; a quiet note the first time the film
+# shows up at a cinema at all. "eiga" is the cinema's eiga.com path (eiga.com/theater/<path>/).
+cinemas:
+  label: Doomsday
+  movie: アベンジャーズ.*ドゥームズデイ|avengers.*doomsday   # regex on the film title
+  language: [字幕, ""]       # alert for subtitled, or sessions that don't say; 吹替 = dubbed
+  every: 3h                  # tickets sell out fast: try 30m from about Dec 8
+  groups:
+    - name: Tokyo            # there Dec 17-18; release is Fri Dec 18, the 17th catches previews
+      alert_dates: [2026-12-17, 2026-12-18]
+      # Disney-certified INFINITY VISION cinemas (eigakan.org list), central Tokyo first.
+      cinemas:
+        - {name: TOHO Cinemas Shinjuku, eiga: 13/130201/3263}               # TOHOシネマズ新宿
+        - {name: 109 Cinemas Premium Shinjuku, eiga: 13/130201/3318}        # 109シネマズプレミアム新宿 (ScreenX)
+        - {name: Shinjuku Wald 9, eiga: 13/130201/3016}                     # 新宿バルト9 (Dolby Cinema)
+        - {name: Shinjuku Piccadilly, eiga: 13/130201/3017}                 # 新宿ピカデリー
+        - {name: TOHO Cinemas Hibiya, eiga: 13/130102/3281}                 # TOHOシネマズ日比谷
+        - {name: Marunouchi Piccadilly, eiga: 13/130102/3011}               # 丸の内ピカデリー (Dolby Cinema)
+        - {name: TOHO Cinemas Nihonbashi, eiga: 13/130716/3258}             # TOHOシネマズ日本橋
+        - {name: TOHO Cinemas Shibuya, eiga: 13/130301/3035}                # TOHOシネマズ渋谷
+        - {name: TOHO Cinemas Roppongi Hills, eiga: 13/130401/3047}         # TOHOシネマズ六本木ヒルズ
+        - {name: Grand Cinema Sunshine Ikebukuro, eiga: 13/130501/3291}     # グランドシネマサンシャイン池袋 (4DX, ScreenX)
+        - {name: TOHO Cinemas Ikebukuro, eiga: 13/130501/3307}              # TOHOシネマズ池袋
+        - {name: TOHO Cinemas Ueno, eiga: 13/130901/3276}                   # TOHOシネマズ上野
+        - {name: TOHO Cinemas Oimachi, eiga: 13/130719/3333}                # TOHOシネマズ大井町
+        - {name: United Cinemas Aqua City Odaiba, eiga: 13/130702/3273}     # ユナイテッド・シネマ アクアシティお台場
+        - {name: United Cinemas Toyosu, eiga: 13/130708/3079}               # ユナイテッド・シネマ豊洲
+        - {name: TOHO Cinemas Kinshicho, eiga: 13/130705/3075}              # TOHOシネマズ錦糸町
+        - {name: Cinema Sunshine Heiwajima, eiga: 13/130704/3077}           # シネマサンシャイン平和島
+        - {name: 109 Cinemas Futakotamagawa, eiga: 13/130615/3264}          # 109シネマズ二子玉川
+        - {name: United Cinemas Toshimaen, eiga: 13/130602/3057}            # ユナイテッド・シネマとしまえん
+        - {name: TOHO Cinemas Nishiarai, eiga: 13/130706/3076}              # TOHOシネマズ西新井
+        - {name: MOVIX Kameari, eiga: 13/130707/3073}                       # MOVIX亀有
+        - {name: Aeon Cinema Theatas Chofu, eiga: 13/130811/3275}           # イオンシネマ シアタス調布
+        - {name: TOHO Cinemas Fuchu, eiga: 13/130803/3104}                  # TOHOシネマズ府中
+        - {name: TOHO Cinemas Tachikawa Tachihi, eiga: 13/130802/3309}      # TOHOシネマズ立川立飛
+        - {name: 109 Cinemas Grandberry Park, eiga: 13/130801/3294}         # 109シネマズグランベリーパーク
+        - {name: TOHO Cinemas Minami-Osawa, eiga: 13/130804/3105}           # TOHOシネマズ南大沢
+        - {name: Aeon Cinema Musashi-Murayama, eiga: 13/130808/3108}        # イオンシネマむさし村山
+        - {name: MOVIX Akishima, eiga: 13/130805/3103}                      # MOVIX昭島
+
+    - name: Yokohama         # there Dec 15-16, before release: alerts only if a preview shows up
+      alert_dates: [2026-12-15, 2026-12-16]
+      cinemas:
+        - {name: Aeon Cinema Minatomirai, eiga: 14/140102/3124}             # イオンシネマみなとみらい (4DX)
+        - {name: United Cinemas Minatomirai, eiga: 14/140102/3324}          # ローソン・ユナイテッドシネマ STYLE-S みなとみらい
+        - {name: T-Joy Yokohama, eiga: 14/140105/3304}                      # T・ジョイ横浜 (Dolby Cinema)
+        - {name: Yokohama Burg 13, eiga: 14/140102/3242}                    # 横浜ブルク13
