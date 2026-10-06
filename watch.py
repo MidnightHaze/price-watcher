@@ -1355,4 +1355,11 @@ def main():
 
 
 if __name__ == "__main__":
+    # The scheduled task runs this under pythonw (no console window), where
+    # stdout/stderr are None. log() already writes watch.log, so drop print()
+    # output and keep tracebacks in watch.out.log.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(HERE / "watch.out.log", "a", encoding="utf-8", buffering=1)
     sys.exit(main())

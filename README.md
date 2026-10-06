@@ -86,7 +86,12 @@ some drops as in-store only, and the watcher treats those as not buyable.
    and a shop search: `.venv\Scripts\python watch.py --search "geek zone"`
 6. Schedule it:
    `powershell -ExecutionPolicy Bypass -File .\install_task.ps1`
-   The task wakes every 15 minutes and checks only what is due (see below).
+   The task wakes every 15 minutes (`-Minutes 5` to change it) and checks only
+   what is due (see below). It runs `watch.py` with the venv's `pythonw.exe`, so
+   no console window pops up over games; results go to `watch.log`, and any
+   crash traceback to `watch.out.log`. `run_watch.bat` is still
+   there for a manual run in a console. If you set the task up before this
+   change, run `install_task.ps1` again to switch it over.
 
 ## Each shop and item on its own schedule
 
