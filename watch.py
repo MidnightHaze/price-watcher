@@ -335,7 +335,39 @@ def fetch_takealot(url):
                   source="takealot-api")
 
 
+class Refused(requests.HTTPError):
+    """A shop answered with a bot check instead of the page; counts as HTTP 429 for back-off."""
+    def __init__(self, msg):
+        super().__init__(msg)
+        self.response = type("R", (), {"status_code": 429})()
+
+
+def fetch_amazon(url):
+    """Amazon's offer list for one ASIN (about 11 KB, where the product page is 1.4 MB).
+    Amazon hides sold-out listings from its search, so listings are watched by ASIN."""
+    m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", url)
+    if not m:
+        return fetch_html(url)
+    host = urlparse(url).netloc
+    page = get(f"https://{host}/gp/product/ajax/aodAjaxMain/",
+               params={"asin": m.group(1), "pc": "dp"}).text
+    if "validateCaptcha" in page or "api-services-support@amazon.com" in page:
+        raise Refused(f"Amazon answered with a robot check for {m.group(1)}")
+    title = re.search(r'id="aod-asin-title-text"[^>]*>\s*([^<]+?)\s*<', page)
+    whole = re.search(r'class="a-price-whole">([^<]+)<', page)
+    frac = re.search(r'class="a-price-fraction">(\d+)<', page)
+    seller = re.search(r'id="aod-offer-soldBy".*?Sold by\s*(?:<[^>]+>\s*)*([^<]+?)\s*<', page, re.S)
+    in_stock = "submit.addToCart" in page
+    return Result(title=html.unescape(title.group(1)) if title else None,
+                  price=to_price(f"{whole.group(1)}.{frac.group(1) if frac else '00'}")
+                  if whole and in_stock else None,
+                  in_stock=in_stock,
+                  note=f"sold by {html.unescape(seller.group(1))}" if seller and in_stock else "",
+                  source="amazon-offers")
+
+
 ADAPTERS = {
+    "amazon": fetch_amazon,
     "takealot": fetch_takealot,
     "target": fetch_target,
     "shopify": fetch_shopify,
@@ -360,6 +392,7 @@ SHOPS = {
     "pokestore.co.za": "woocommerce",
     "rocketgrunttcg.co.za": "woocommerce",
     "takealot.com": "takealot",
+    "amazon.co.za": "amazon",
     # US shops. None ship to South Africa, so these need a US parcel forwarder.
     "target.com": "target",
     "gamestop.com": "html",
@@ -382,7 +415,7 @@ def check(url, force_adapter=None):
     shop, adapter = shop_for(url)
     res = ADAPTERS[force_adapter or adapter](url)
     # If nothing useful came back, try a real browser if Playwright is installed.
-    if res.price is None and adapter != "browser" and not force_adapter:
+    if res.price is None and adapter not in ("browser", "amazon") and not force_adapter:
         try:
             res = fetch_rendered(url)
         except ImportError:
@@ -571,7 +604,22 @@ def search_takealot(s, pause):
     return found
 
 
+def search_amazon(s, pause):
+    """A fixed list of ASINs (Amazon's search needs JavaScript, and leaves out what's sold
+    out anyway). Find an ASIN in the product link: amazon.co.za/dp/<ASIN>."""
+    found = {}
+    for i, asin in enumerate(as_list(s.get("asins"))):
+        if i:
+            pause()
+        url = f"{s['shop'].rstrip('/')}/dp/{asin}"
+        res = fetch_amazon(url)
+        if keep(s, url, res):
+            found[url] = res
+    return found
+
+
 SEARCHERS = {
+    "amazon": search_amazon,
     "takealot": search_takealot,
     "shopify-collection": search_shopify_collection,
     "shopify-search": search_shopify_suggest,
@@ -813,7 +861,8 @@ def decide_alerts(item, res, prev):
     old_price = None if prev is None else prev["price"]
 
     if want_restock and res.in_stock and was_in is False:
-        alerts.append((f"Back in stock: {name}", f"{name} is {stock_word} at {m(res.price)}.", True))
+        seller = f", {res.note}" if res.note.startswith("sold by") else ""
+        alerts.append((f"Back in stock: {name}", f"{name} is {stock_word} at {m(res.price)}{seller}.", True))
 
     if res.price is not None:
         hit_target = target is not None and res.price <= target
@@ -913,7 +962,8 @@ def save(con, cfg, item, url, shop, res, prev, quiet=False):
     stock = {True: "in stock", False: "OUT", None: "stock ?"}[res.in_stock]
     cur = currency_for(url)
     shown = money(res.price) if cur == "ZAR" else f"{cur} {res.price or 0:.2f} ~{money(landed_zar(res.price, url, cfg))}"
-    unchanged = prev is not None and prev["price"] == res.price and prev["in_stock"] == (
+    # A sold-out Amazon listing shows no price; the last known one is kept, so that's no change.
+    unchanged = prev is not None and res.price in (None, prev["price"]) and prev["in_stock"] == (
         None if res.in_stock is None else int(res.in_stock))
     if not (quiet and unchanged):
         log(f"{shop:22} {shown:>12}  {stock:8} {res.note:9} {res.title or url}  [{res.source}]")

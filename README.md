@@ -25,9 +25,13 @@ price hits your target.
 | EKD Online, Geek Zone, The Geek Home, Poke Store, Rocket Grunt TCG | WooCommerce | WooCommerce Store API search |
 | Wizards Books and Games | WooCommerce, API returns nothing | normal search page, then each product page |
 | Takealot | own platform | Takealot's search API (in stock = can add to cart now) |
+| Amazon.co.za | Amazon | each ASIN's offer list (`asins:`); its search needs JavaScript and hides sold-out listings |
 | Anything else | | schema.org product data, then price meta tags, then Playwright if installed |
 
-Amazon.co.za blocks scripts, so it isn't watched.
+Amazon.co.za blocks scripted searches, so the Amazon entry lists the ASINs to watch
+(the 10 characters after `/dp/` in a product link). A robot check counts like HTTP 429.
+Checkers Sixty60 isn't watched: its catalogue sits behind a bot check and needs a
+delivery address.
 
 Single cards, Funko Pops and reserved listings ("Only for Emily") are
 filtered out by `exclude` and `min_price`.

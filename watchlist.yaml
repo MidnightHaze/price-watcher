@@ -275,6 +275,30 @@ searches:
                                   # so every listing it has shown is also checked directly
     highlight: true               # loudest alerts: max ntfy priority, orange in Discord, TAKEALOT up front
 
+  - name: Amazon
+    shop: https://www.amazon.co.za
+    type: amazon                  # Amazon's offer list per ASIN; search hides sold-out listings
+    asins:                        # the English 30th Celebration lineup listed on amazon.co.za
+      - B0H8SV3WJ8                # Elite Trainer Box
+      - B0H783FY5Z                # Booster Bundle
+      - B0H77W4411                # Poster Collection
+      - B0H8T1JGDG                # Poster Collection (second listing)
+      - B0H7818RCM                # Pokémon ex Box
+      - B0HGN2BV97                # Sylveon ex Box
+      - B0HGNHT76M                # Greninja ex Box
+      - B0H7F8BHC3                # Mini Tin
+      - B0H77VZBX4                # Tech Sticker Collection
+      - B0HGNCYZSC                # Tech Sticker Collection - Lucario
+      - B0HGNZ1D23                # Tech Sticker Collection - Alolan Exeggutor
+      - B0H7FR54KK                # Battle Deck
+      - B0H7FDBNSB                # Knock Out Collection
+      - B0H788HLPY                # Figure Collection
+      - B0H7815T4Y                # Ditto Premium Collection
+      - B0H784PD4X                # Ultra-Premium Collection
+    every: 30s                    # fast lane: a pass reads all of them, then waits...
+    jitter: [40, 70]              # ...40-70 s; on a robot check it slows to 10 min for an hour
+    highlight: true
+
 # Cinema showtimes in Japan, read from eiga.com (every chain's timetable as plain HTML,
 # with format, 字幕 subtitled / 吹替 dubbed, and seat status once tickets are on sale).
 # See what a cinema lists right now:  python watch.py --cinemas
