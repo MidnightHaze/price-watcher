@@ -299,6 +299,15 @@ searches:
     jitter: [40, 70]              # ...40-70 s; on a robot check it slows to 10 min for an hour
     highlight: true
 
+  - name: Checkers
+    shop: https://www.checkers.co.za
+    type: checkers                # Checkers Sixty60's catalogue; in stock = you can order it now
+    location: [-26.1076, 28.0567] # stock is per store: the stores that deliver here (Sandton City)
+    query: [pokemon tcg 30th celebration, pokemon 30th]   # each finds some the other misses
+    every: 30s
+    jitter: [30, 45]
+    highlight: true
+
 # Cinema showtimes in Japan, read from eiga.com (every chain's timetable as plain HTML,
 # with format, 字幕 subtitled / 吹替 dubbed, and seat status once tickets are on sale).
 # See what a cinema lists right now:  python watch.py --cinemas

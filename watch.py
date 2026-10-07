@@ -618,7 +618,48 @@ def search_amazon(s, pause):
     return found
 
 
+CHECKERS = "https://www.checkers.co.za"
+
+
+def search_checkers(s, pause):
+    """Checkers Sixty60. Stock is per store, so `location: [lat, lon]` picks the stores that
+    deliver there, as the app does from your address. In stock = you can order it now."""
+    lat, lon = s["location"]
+    hdrs = {**HEADERS, "Origin": CHECKERS, "Referer": CHECKERS + "/"}
+
+    def post(path, body):
+        r = requests.post(CHECKERS + path, json=body, headers=hdrs, timeout=30)
+        r.raise_for_status()
+        return r.json()
+
+    stores = post("/api/store/fetch-store-contexts?update=true",
+                  {"address": {"coordinates": {"latitude": lat, "longitude": lon}}})["storeContexts"]
+    if not stores:
+        raise ValueError(f"Sixty60 has no store delivering to {lat}, {lon}")
+    found = {}
+    for i, q in enumerate(as_list(s.get("query"))):
+        if i:
+            pause()
+        data = post("/api/catalogue/get-products-filter", {"storeContexts": stores, "filterData": {
+            "filter": {"showAllDisplayVariants": False, "showNotRangedProducts": True,
+                       "productListSource": {"search": q},
+                       "paginationOptions": {"page": 0, "pageSize": 60},
+                       "filterOptions": {"dealsOnly": False, "serviceOptions": []}}}})
+        for d in data.get("products") or []:
+            url = f"{CHECKERS}/product/{d['id']}"
+            # Price is 0 for a product the nearby stores don't carry yet.
+            res = Result(title=d.get("name"), price=to_price(d.get("price")) or None,
+                         in_stock=bool(d.get("isStockAvailable")) and not d.get("outOfStock"),
+                         note=f"{d['stockOnHand']} left" if d.get("isStockAvailable")
+                         and d.get("stockOnHand") else "",
+                         source="sixty60-api")
+            if keep(s, url, res):
+                found[url] = res
+    return found
+
+
 SEARCHERS = {
+    "checkers": search_checkers,
     "amazon": search_amazon,
     "takealot": search_takealot,
     "shopify-collection": search_shopify_collection,
