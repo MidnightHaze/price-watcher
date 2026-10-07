@@ -604,11 +604,22 @@ def search_takealot(s, pause):
     return found
 
 
+_amazon_turn = {}  # where each Amazon search's next batch of ASINs starts
+
+
 def search_amazon(s, pause):
     """A fixed list of ASINs (Amazon's search needs JavaScript, and leaves out what's sold
-    out anyway). Find an ASIN in the product link: amazon.co.za/dp/<ASIN>."""
+    out anyway). Find an ASIN in the product link: amazon.co.za/dp/<ASIN>.
+    per_pass: read only that many ASINs per check, taking turns, as Amazon answers HTTP 503
+    when asked for all of them every minute."""
     found = {}
-    for i, asin in enumerate(as_list(s.get("asins"))):
+    asins = as_list(s.get("asins"))
+    n = s.get("per_pass") or len(asins)
+    if n < len(asins):
+        start = _amazon_turn.get(s.get("name"), 0)
+        _amazon_turn[s.get("name")] = (start + n) % len(asins)
+        asins = (asins + asins)[start:start + n]
+    for i, asin in enumerate(asins):
         if i:
             pause()
         url = f"{s['shop'].rstrip('/')}/dp/{asin}"
@@ -622,9 +633,9 @@ CHECKERS = "https://www.checkers.co.za"
 
 
 def search_checkers(s, pause):
-    """Checkers Sixty60. Stock is per store, so `location: [lat, lon]` picks the stores that
-    deliver there, as the app does from your address. In stock = you can order it now."""
-    lat, lon = s["location"]
+    """Checkers Sixty60. Stock is per store, so `locations: {name: [lat, lon]}` picks the
+    stores that deliver to each place, as the app does from your address. A listing counts
+    as in stock if you can order it now in any of them; the note says where."""
     hdrs = {**HEADERS, "Origin": CHECKERS, "Referer": CHECKERS + "/"}
 
     def post(path, body):
@@ -632,29 +643,37 @@ def search_checkers(s, pause):
         r.raise_for_status()
         return r.json()
 
-    stores = post("/api/store/fetch-store-contexts?update=true",
-                  {"address": {"coordinates": {"latitude": lat, "longitude": lon}}})["storeContexts"]
-    if not stores:
-        raise ValueError(f"Sixty60 has no store delivering to {lat}, {lon}")
-    found = {}
-    for i, q in enumerate(as_list(s.get("query"))):
-        if i:
+    locations = s.get("locations") or {"": s["location"]}
+    found, first = {}, True
+    for place, (lat, lon) in locations.items():
+        if not first:
             pause()
-        data = post("/api/catalogue/get-products-filter", {"storeContexts": stores, "filterData": {
-            "filter": {"showAllDisplayVariants": False, "showNotRangedProducts": True,
-                       "productListSource": {"search": q},
-                       "paginationOptions": {"page": 0, "pageSize": 60},
-                       "filterOptions": {"dealsOnly": False, "serviceOptions": []}}}})
-        for d in data.get("products") or []:
-            url = f"{CHECKERS}/product/{d['id']}"
-            # Price is 0 for a product the nearby stores don't carry yet.
-            res = Result(title=d.get("name"), price=to_price(d.get("price")) or None,
-                         in_stock=bool(d.get("isStockAvailable")) and not d.get("outOfStock"),
-                         note=f"{d['stockOnHand']} left" if d.get("isStockAvailable")
-                         and d.get("stockOnHand") else "",
-                         source="sixty60-api")
-            if keep(s, url, res):
-                found[url] = res
+        first = False
+        stores = post("/api/store/fetch-store-contexts?update=true",
+                      {"address": {"coordinates": {"latitude": lat, "longitude": lon}}})["storeContexts"]
+        if not stores:
+            raise ValueError(f"Sixty60 has no store delivering to {place or ''} ({lat}, {lon})")
+        for q in as_list(s.get("query")):
+            pause()
+            data = post("/api/catalogue/get-products-filter", {"storeContexts": stores, "filterData": {
+                "filter": {"showAllDisplayVariants": False, "showNotRangedProducts": True,
+                           "productListSource": {"search": q},
+                           "paginationOptions": {"page": 0, "pageSize": 60},
+                           "filterOptions": {"dealsOnly": False, "serviceOptions": []}}}})
+            for d in data.get("products") or []:
+                url = f"{CHECKERS}/product/{d['id']}"
+                in_stock = bool(d.get("isStockAvailable")) and not d.get("outOfStock")
+                # Price is 0 for a product the nearby stores don't carry yet.
+                res = Result(title=d.get("name"), price=to_price(d.get("price")) or None,
+                             in_stock=in_stock, source="sixty60-api",
+                             note=" ".join(x for x in (place and f"at {place}", in_stock and
+                                           d.get("stockOnHand") and f"({d['stockOnHand']} left)") if x)
+                             if in_stock else "")
+                if not keep(s, url, res):
+                    continue
+                old = found.get(url)
+                if old is None or (res.in_stock and not old.in_stock) or (old.price is None and not old.in_stock):
+                    found[url] = res
     return found
 
 
@@ -902,7 +921,7 @@ def decide_alerts(item, res, prev):
     old_price = None if prev is None else prev["price"]
 
     if want_restock and res.in_stock and was_in is False:
-        seller = f", {res.note}" if res.note.startswith("sold by") else ""
+        seller = f", {res.note}" if res.note.startswith(("sold by", "at ")) else ""
         alerts.append((f"Back in stock: {name}", f"{name} is {stock_word} at {m(res.price)}{seller}.", True))
 
     if res.price is not None:
@@ -1413,7 +1432,7 @@ LOOP_LOCK = HERE / "watch.loop.lock"  # held while the loop runs: only one loop 
 RUN_LOCK = HERE / "watch.lock"        # held by whoever is checking (the loop, or a one-off run)
 STOP_FILE = HERE / "watch.stop"       # python watch.py --stop creates it; the loop exits
 LOOP_TICK = 20
-BACKOFF_CODES = {403, 429}            # the shop is refusing or rate-limiting us
+BACKOFF_CODES = {403, 429, 503}       # the shop is refusing or rate-limiting us (Amazon: 503)
 BACKOFF_EVERY = 10 * 60               # then check it only every 10 minutes...
 BACKOFF_FOR = 60 * 60                 # ...for an hour
 

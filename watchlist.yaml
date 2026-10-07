@@ -295,14 +295,17 @@ searches:
       - B0H788HLPY                # Figure Collection
       - B0H7815T4Y                # Ditto Premium Collection
       - B0H784PD4X                # Ultra-Premium Collection
-    every: 30s                    # fast lane: a pass reads all of them, then waits...
-    jitter: [40, 70]              # ...40-70 s; on a robot check it slows to 10 min for an hour
+    per_pass: 4                   # 4 ASINs per check, taking turns: each is read every ~4 min
+    every: 30s                    # (all 16 every minute got HTTP 503 most of the time)
+    jitter: [45, 75]              # 45-75 s apart; on a 503 or robot check, 10 min for an hour
     highlight: true
 
   - name: Checkers
     shop: https://www.checkers.co.za
     type: checkers                # Checkers Sixty60's catalogue; in stock = you can order it now
-    location: [-26.1076, 28.0567] # stock is per store: the stores that deliver here (Sandton City)
+    locations:                    # stock is per store: the stores that deliver to each suburb
+      Fairland: [-26.1366, 27.9493]
+      Emmarentia: [-26.1573, 28.0117]
     query: [pokemon tcg 30th celebration, pokemon 30th]   # each finds some the other misses
     every: 30s
     jitter: [30, 45]
