@@ -120,7 +120,11 @@ compare:
 #   type:      shopify-collection | shopify-search | woocommerce | listing
 #   collection / query / listing:  what to scan (see the examples)
 #   match, exclude, min_price, alert_new, restock, any_price_drop: override the defaults below
-#   every, only_between: this shop's own schedule (as for items)
+#   every, only_between: this shop's own schedule (as for items). Under a minute (e.g. 30s)
+#              needs the watcher running with --loop; jitter: [min, max] randomises the seconds.
+#   rotate_queries: true   use one query per check, taking turns
+#   track_listings: true   keep checking listings directly once they drop out of the search
+#   highlight: true        loudest alerts for this shop (discord: highlight_mention: "@everyone" to ping)
 # ---------------------------------------------------------------------------
 search_defaults:
   match: ["pok[eé]mon", "30th"]                          # all must match title or URL
@@ -264,7 +268,12 @@ searches:
     shop: https://www.takealot.com
     type: takealot                # Takealot's search API; "in stock" means you can add it to cart now
     query: [pokemon 30th celebration, pokemon tcg 30th, pokemon 30th booster bundle]
-    every: 5m
+    rotate_queries: true          # one query per check, taking turns
+    every: 30s                    # its own fast lane while the watcher runs with --loop
+    jitter: [25, 40]              # ...a random 25-40 s apart; on HTTP 403/429 it slows to 10 min for an hour
+    track_listings: true          # Takealot hides listings from search while they can't be bought,
+                                  # so every listing it has shown is also checked directly
+    highlight: true               # loudest alerts: max ntfy priority, orange in Discord, TAKEALOT up front
 
 # Cinema showtimes in Japan, read from eiga.com (every chain's timetable as plain HTML,
 # with format, 字幕 subtitled / 吹替 dubbed, and seat status once tickets are on sale).

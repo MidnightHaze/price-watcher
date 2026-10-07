@@ -84,10 +84,16 @@ some drops as in-store only, and the watcher treats those as not buyable.
 4. Check alerts work: `.venv\Scripts\python watch.py --test-alert`
 5. Check a product parses: `.venv\Scripts\python watch.py --test <url>`
    and a shop search: `.venv\Scripts\python watch.py --search "geek zone"`
-6. Schedule it:
-   `powershell -ExecutionPolicy Bypass -File .\install_task.ps1`
-   The task wakes every 15 minutes (`-Minutes 5` to change it) and checks only
-   what is due (see below). It runs `watch.py` with the venv's `pythonw.exe`, so
+6. Keep it running:
+   `powershell -ExecutionPolicy Bypass -File .\install_task.ps1 -AtLogon`
+   This starts `watch.py --loop` now and at every logon. It keeps running in the
+   background and checks each item and shop when its own `every` comes round,
+   down to seconds (Takealot runs every 30 s or so). Only one copy ever runs.
+   Without the task, `start_watcher.bat` starts it once; `stop_watcher.bat`
+   (or `python watch.py --stop`) stops it, and `python watch.py --status` says
+   whether it is running.
+   The older way, `install_task.ps1 -Minutes 5`, wakes `watch.py` for one pass every
+   5 minutes, so nothing is checked more often than that. It runs `watch.py` with the venv's `pythonw.exe`, so
    no console window pops up over games; results go to `watch.log`, and any
    crash traceback to `watch.out.log`. `run_watch.bat` is still
    there for a manual run in a console. If you set the task up before this
@@ -103,6 +109,15 @@ the GUI or in `watchlist.yaml`:
     every: 30m                  # 15m, 30m, 1h, 2h, 6h, 1d ...
     only_between: 07:00-23:00   # optional; can cross midnight (22:00-06:00)
 ```
+
+An `every` under a minute (`30s`) gets a fast lane of its own while the watcher
+runs with `--loop`, with `jitter: [25, 40]` to vary the gap. If the shop answers
+HTTP 403 or 429, that lane slows to every 10 minutes for an hour and sends an alert.
+Takealot also has `rotate_queries` (one query per check), `track_listings` (keep
+checking listings directly after Takealot hides them from search, which it does
+while they can't be bought) and `highlight` (loudest alerts: max ntfy priority,
+orange in Discord, TAKEALOT in the title; add `highlight_mention: "@everyone"`
+under `discord:` in secrets.yaml or watchlist.yaml to make Discord ping).
 
 Anything without `every` uses `default_every` (2h unless you change it on the
 Settings page). Each shop can also have its own `match`, `exclude` and

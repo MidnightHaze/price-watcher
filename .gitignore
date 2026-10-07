@@ -231,3 +231,8 @@ secrets.yaml
 # Playwright output
 test-results/
 playwright-report/
+
+# Watcher loop locks and stop signal
+watch.lock
+watch.loop.lock
+watch.stop

@@ -7,6 +7,7 @@ Test a shop search:  python watch.py --search "geek zone"
 Compare with imports: python watch.py --compare
 Show price history:  python watch.py --history <url>
 Send a test alert:   python watch.py --test-alert
+Keep running:        python watch.py --loop     (start_watcher.bat; stop with --stop, check with --status)
 Send the summary:    python watch.py --summary
 Show cinema sessions: python watch.py --cinemas          (or --cinemas "エンドゲーム" to try another film)
 
@@ -315,7 +316,27 @@ def fetch_target(url):
     return res
 
 
+TAKEALOT_API = "https://api.takealot.com/rest/v-1-14-0"
+
+
+def fetch_takealot(url):
+    """Takealot's product API. A listing stays readable here after it drops out of search,
+    which is what happens while it can't be bought."""
+    m = re.search(r"PLID(\d+)", url, re.I)
+    if not m:
+        return fetch_html(url)
+    d = get(f"{TAKEALOT_API}/product-details/PLID{m.group(1)}", params={"platform": "desktop"}).json()
+    items = (d.get("buybox") or {}).get("items") or []
+    buy = next((i for i in items if i.get("is_selected")), items[0] if items else {})
+    return Result(title=(d.get("core") or {}).get("title") or d.get("title"),
+                  price=to_price(buy.get("price")),
+                  in_stock=bool(buy.get("is_add_to_cart_available")),
+                  note="pre-order" if buy.get("is_preorder") else "",
+                  source="takealot-api")
+
+
 ADAPTERS = {
+    "takealot": fetch_takealot,
     "target": fetch_target,
     "shopify": fetch_shopify,
     "woocommerce": fetch_woocommerce,
@@ -338,6 +359,7 @@ SHOPS = {
     "wizardsworld.co.za": "woocommerce",  # Wizards Books and Games
     "pokestore.co.za": "woocommerce",
     "rocketgrunttcg.co.za": "woocommerce",
+    "takealot.com": "takealot",
     # US shops. None ship to South Africa, so these need a US parcel forwarder.
     "target.com": "target",
     "gamestop.com": "html",
@@ -529,7 +551,7 @@ def search_takealot(s, pause):
     for i, q in enumerate(as_list(s.get("query"))):
         if i:
             pause()
-        data = get("https://api.takealot.com/rest/v-1-14-0/searches/products",
+        data = get(f"{TAKEALOT_API}/searches/products",
                    params={"qsearch": q}).json()
         for r in ((data.get("sections") or {}).get("products") or {}).get("results") or []:
             pv = r.get("product_views") or {}
@@ -571,7 +593,7 @@ def search_shop(s, pause=lambda: None):
 # --------------------------------------------------------------------------
 
 def db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=60)  # the loop's two lanes write at the same time
     con.executescript(
         """
         CREATE TABLE IF NOT EXISTS checks (
@@ -715,13 +737,20 @@ def print_compare(cfg, con):
 # Alerts
 # --------------------------------------------------------------------------
 
-def notify(cfg, title, body, url=None, urgent=False):
+def notify(cfg, title, body, url=None, urgent=False, highlight=None):
+    """highlight: the shop name, for a shop with `highlight: true`. Its alerts get the
+    loudest ntfy priority, their own Discord colour and the shop name up front."""
+    if highlight:
+        title = f"🚨 {highlight.upper()}: {title}"
     ntfy = cfg.get("ntfy") or {}
     if ntfy.get("topic") and "CHANGE-ME" not in ntfy["topic"]:
-        headers = {"Title": title.encode("utf-8"), "Tags": "shopping_cart"}
+        headers = {"Title": title.encode("utf-8"),
+                   "Tags": "rotating_light,shopping_cart" if highlight else "shopping_cart"}
         if url:
             headers["Click"] = url
-        if urgent:
+        if highlight:
+            headers["Priority"] = "max"
+        elif urgent:
             headers["Priority"] = "high"
         server = ntfy.get("server", "https://ntfy.sh").rstrip("/")
         try:
@@ -733,11 +762,16 @@ def notify(cfg, title, body, url=None, urgent=False):
     webhook = (cfg.get("discord") or {}).get("webhook")
     if webhook:
         embed = {"title": title[:256], "description": body[:4000],
-                 "color": 0xE53935 if urgent else 0x3B82F6}
+                 "color": 0xFF9800 if highlight else 0xE53935 if urgent else 0x3B82F6}
         if url:
             embed["url"] = url
+        payload = {"username": "Price Watcher", "embeds": [embed]}
+        if highlight:
+            # Plain text shows in the phone notification; an optional mention makes it ping.
+            mention = (cfg.get("discord") or {}).get("highlight_mention")
+            payload["content"] = f"{mention + ' ' if mention else ''}{title}"[:2000]
         try:
-            r = requests.post(webhook, json={"username": "Price Watcher", "embeds": [embed]}, timeout=20)
+            r = requests.post(webhook, json=payload, timeout=20)
             r.raise_for_status()
         except Exception as e:
             log(f"discord failed: {e}")
@@ -873,17 +907,20 @@ def detect_platform(url):
             "note": "Generic reader. Test a product page; if the price is missing, try the browser adapter."}
 
 
-def save(con, cfg, item, url, shop, res, prev):
-    """Log a result, send any alerts, and store it."""
+def save(con, cfg, item, url, shop, res, prev, quiet=False):
+    """Log a result, send any alerts, and store it. quiet: only log it if something changed."""
     now = datetime.now().isoformat(timespec="seconds")
     stock = {True: "in stock", False: "OUT", None: "stock ?"}[res.in_stock]
     cur = currency_for(url)
     shown = money(res.price) if cur == "ZAR" else f"{cur} {res.price or 0:.2f} ~{money(landed_zar(res.price, url, cfg))}"
-    log(f"{shop:22} {shown:>12}  {stock:8} {res.note:9} {res.title or url}  [{res.source}]")
+    unchanged = prev is not None and prev["price"] == res.price and prev["in_stock"] == (
+        None if res.in_stock is None else int(res.in_stock))
+    if not (quiet and unchanged):
+        log(f"{shop:22} {shown:>12}  {stock:8} {res.note:9} {res.title or url}  [{res.source}]")
 
     for title, body, urgent in decide_alerts(item, res, prev):
         log(f"ALERT {title}")
-        notify(cfg, title, body, url, urgent)
+        notify(cfg, title, body, url, urgent, highlight=item.get("highlight"))
 
     lowest = res.price
     if prev and prev["lowest"] is not None:
@@ -914,17 +951,21 @@ def save_failure(con, cfg, name, url, error, prev):
                f"{name or url} has failed {fails} checks in a row: {error}", url)
 
 
-def run_searches(cfg, searches, con, pause, now):
-    """Scan whole shops for matching products, e.g. every 30th anniversary listing."""
+def run_searches(cfg, searches, con, pause, now, quiet=False):
+    """Scan whole shops for matching products, e.g. every 30th anniversary listing.
+    Returns the errors hit, so the fast lane can back off when a shop pushes back."""
     defaults = cfg.get("search_defaults") or {}
+    errors = []
     for s in searches:
         s = {**defaults, **s}
         name = s.get("name") or s["shop"]
+        highlight = name if s.get("highlight") else None
         mark_run(con, "search:" + name, now)
         pause()
         try:
             found = search_shop(s, pause)
         except Exception as e:
+            errors.append(e)
             prev = con.execute("SELECT * FROM state WHERE url=?", (s["shop"],)).fetchone()
             save_failure(con, cfg, name, s["shop"], e, prev)
             continue
@@ -936,7 +977,9 @@ def run_searches(cfg, searches, con, pause, now):
             con.execute("INSERT INTO seen (url, search, first_seen) VALUES (?,?,?)",
                         (marker, name, datetime.now().isoformat(timespec="seconds")))
         con.commit()
-        log(f"Search '{name}': {len(found)} matching products")
+        if not quiet or _last_count.get(name) != len(found):
+            log(f"Search '{name}': {len(found)} matching products")
+        _last_count[name] = len(found)
 
         for url, res in found.items():
             known = con.execute("SELECT 1 FROM seen WHERE url=?", (url,)).fetchone()
@@ -949,11 +992,40 @@ def run_searches(cfg, searches, con, pause, now):
                     title = f"New listing at {name}"
                     log(f"ALERT {title}: {res.title}")
                     notify(cfg, title, f"{res.title} ({money(res.price)}, {stock})",
-                           url, urgent=bool(res.in_stock))
+                           url, urgent=bool(res.in_stock), highlight=highlight)
             prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
-            item = {"url": url, "name": f"{res.title} ({name})", "restock": s.get("restock", True),
-                    "any_price_drop": s.get("any_price_drop", False)}
-            save(con, cfg, item, url, name, res, prev)
+            save(con, cfg, search_item(s, name, url, res.title), url, name, res, prev, quiet)
+
+        if s.get("track_listings"):
+            # Listings that dropped out of the shop's search (Takealot hides what can't be
+            # bought) are still checked directly, so a restock is caught.
+            seen = con.execute("SELECT url, title FROM seen WHERE search=? AND url LIKE 'http%'",
+                               (name,)).fetchall()
+            for url, title in seen:
+                if url in found:
+                    continue
+                pause()
+                prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
+                try:
+                    shop, res = check(url)
+                except Exception as e:
+                    errors.append(e)
+                    save_failure(con, cfg, title, url, e, prev)
+                    continue
+                if res.price is None and res.in_stock is None:
+                    continue  # gone entirely; nothing to record
+                save(con, cfg, search_item(s, name, url, res.title or title), url, name, res, prev, quiet)
+    return errors
+
+
+_last_count = {}  # matches per search on the last pass, so the fast lane only logs changes
+
+
+def search_item(s, name, url, title):
+    """The item settings a shop search's listing is alerted with."""
+    return {"url": url, "name": f"{title} ({name})", "restock": s.get("restock", True),
+            "any_price_drop": s.get("any_price_drop", False),
+            "highlight": name if s.get("highlight") else None}
 
 
 # --------------------------------------------------------------------------
@@ -1138,15 +1210,15 @@ SLACK_MINUTES = 5  # the scheduled task's start time wobbles a little
 
 
 def parse_every(value):
-    """'15m', '2h', '1d' or a number of minutes -> minutes."""
+    """'30s', '15m', '2h', '1d' or a number of minutes -> minutes."""
     if value in (None, ""):
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([mhd]?)\w*\s*", str(value).lower())
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhd]?)\w*\s*", str(value).lower())
     if not m:
-        raise ValueError(f"can't read 'every: {value}' (use e.g. 30m, 2h or 1d)")
-    return float(m.group(1)) * {"": 1, "m": 1, "h": 60, "d": 1440}[m.group(2)]
+        raise ValueError(f"can't read 'every: {value}' (use e.g. 30s, 30m, 2h or 1d)")
+    return float(m.group(1)) * {"": 1, "s": 1 / 60, "m": 1, "h": 60, "d": 1440}[m.group(2)]
 
 
 def in_window(spec, now):
@@ -1185,8 +1257,9 @@ def mark_run(con, key, now):
     con.commit()
 
 
-def run(force=False):
-    """One pass. Without force, only items and shops whose time has come are checked."""
+def run(force=False, skip_fast=False):
+    """One pass. Without force, only items and shops whose time has come are checked.
+    skip_fast: leave out shops on the fast lane (the loop runs those on their own)."""
     cfg = load_config()
     con = db()
     con.row_factory = sqlite3.Row
@@ -1202,6 +1275,8 @@ def run(force=False):
     now = datetime.now()
     items = [i for i in cfg["items"] if i and i.get("url") and not i.get("paused")]
     searches = [s for s in cfg.get("searches") or [] if s and not s.get("paused")]
+    if skip_fast:
+        searches = [s for s in searches if not is_fast(s)]
     if not force:
         items = [i for i in items if is_due(con, "item:" + i["url"].strip(), i, cfg, now)]
         searches = [s for s in searches
@@ -1233,6 +1308,169 @@ def run(force=False):
     compare_alerts(cfg, con)
     maybe_summary(cfg, con, now)
     con.close()
+
+
+# --------------------------------------------------------------------------
+# Running all the time: python watch.py --loop
+# --------------------------------------------------------------------------
+# Launched once (start_watcher.bat, or the at-logon task from install_task.ps1 -AtLogon),
+# it checks whatever is due every LOOP_TICK seconds. Shops with an `every` under a minute
+# (e.g. every: 30s) get a fast lane of their own, so a slow pass over every other shop
+# never holds them up.
+
+LOOP_LOCK = HERE / "watch.loop.lock"  # held while the loop runs: only one loop at a time
+RUN_LOCK = HERE / "watch.lock"        # held by whoever is checking (the loop, or a one-off run)
+STOP_FILE = HERE / "watch.stop"       # python watch.py --stop creates it; the loop exits
+LOOP_TICK = 20
+BACKOFF_CODES = {403, 429}            # the shop is refusing or rate-limiting us
+BACKOFF_EVERY = 10 * 60               # then check it only every 10 minutes...
+BACKOFF_FOR = 60 * 60                 # ...for an hour
+
+
+def take_lock(path):
+    """Hold a lock file for as long as this process lives, or None if another process has it."""
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def loop_running():
+    lock = take_lock(LOOP_LOCK)
+    if lock:
+        lock.close()
+    return lock is None
+
+
+def crash(where):
+    """Note an unexpected error and carry on: one line in watch.log, the traceback in watch.out.log."""
+    import traceback
+    with open(HERE / "watch.out.log", "a", encoding="utf-8") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {where}\n{traceback.format_exc()}\n")
+    log(f"ERROR in {where}: {sys.exc_info()[1]} (traceback in watch.out.log)")
+
+
+def is_fast(s):
+    try:
+        return (parse_every(s.get("every")) or 99) < 1
+    except ValueError:
+        return False
+
+
+def search_name(s):
+    return s.get("name") or s["shop"]
+
+
+def fast_lane(name, stop):
+    """Check one shop search over and over: every `every` seconds, or a random number of
+    seconds within `jitter` (e.g. [25, 40]) so the requests don't tick like a clock."""
+    con = db()
+    con.row_factory = sqlite3.Row
+    turn, backoff_until = 0, 0.0
+    log(f"Fast lane '{name}' started")
+    while not stop.is_set():
+        wait = 30
+        try:
+            cfg = load_config()
+            s = next((x for x in cfg.get("searches") or [] if x and search_name(x) == name), None)
+            if not s or s.get("paused") or not is_fast(s):
+                log(f"Fast lane '{name}' stopped (no longer set to every few seconds)")
+                break
+            jitter = s.get("jitter")
+            wait = random.uniform(*jitter) if jitter else parse_every(s["every"]) * 60
+            backing_off = time.time() < backoff_until
+            if backing_off:
+                wait = BACKOFF_EVERY
+            elif backoff_until:
+                log(f"Fast lane '{name}': back to normal speed")
+                backoff_until = 0.0
+            now = datetime.now()
+            if not in_window(s.get("only_between") or cfg.get("only_between"), now):
+                stop.wait(60)
+                continue
+            if s.get("rotate_queries"):
+                # One query per pass, taking turns: the same reach for a third of the requests.
+                queries = as_list(s.get("query"))
+                s = {**s, "query": queries[turn % len(queries)]}
+                turn += 1
+            errors = run_searches(cfg, [s], con, lambda: time.sleep(random.uniform(1, 3)),
+                                  now, quiet=True)
+            codes = {getattr(getattr(e, "response", None), "status_code", None) for e in errors}
+            refused = codes & BACKOFF_CODES
+            if refused:
+                if not backing_off:
+                    log(f"Fast lane '{name}': got HTTP {min(refused)}, checking every "
+                        f"{BACKOFF_EVERY // 60} minutes for the next {BACKOFF_FOR // 60} minutes")
+                    notify(cfg, f"{name} is refusing the watcher",
+                           f"{name} answered HTTP {min(refused)}, so it is now checked every "
+                           f"{BACKOFF_EVERY // 60} minutes for the next {BACKOFF_FOR // 60} minutes.")
+                backoff_until = time.time() + BACKOFF_FOR
+                wait = BACKOFF_EVERY
+        except Exception:
+            crash(f"fast lane '{name}'")
+        stop.wait(wait)
+    con.close()
+
+
+def loop():
+    """Keep checking until `python watch.py --stop`. Returns an exit code."""
+    import threading
+    loop_lock = take_lock(LOOP_LOCK)
+    if loop_lock is None:
+        print("The watcher is already running. Stop it with: python watch.py --stop")
+        return 1
+    STOP_FILE.unlink(missing_ok=True)
+    run_lock = take_lock(RUN_LOCK)
+    while run_lock is None and not STOP_FILE.exists():
+        time.sleep(5)  # a one-off run (the old scheduled task, say) is still going
+        run_lock = take_lock(RUN_LOCK)
+    log(f"Watcher started (pid {os.getpid()}); stop it with: python watch.py --stop")
+    stop, lanes = threading.Event(), {}
+    while not STOP_FILE.exists():
+        try:
+            for s in load_config().get("searches") or []:
+                if s and not s.get("paused") and is_fast(s):
+                    name = search_name(s)
+                    if name not in lanes or not lanes[name].is_alive():
+                        lanes[name] = threading.Thread(target=fast_lane, args=(name, stop), daemon=True)
+                        lanes[name].start()
+            run(skip_fast=True)
+        except Exception:
+            crash("watcher loop")
+        for _ in range(LOOP_TICK):
+            if STOP_FILE.exists():
+                break
+            time.sleep(1)
+    stop.set()
+    for t in lanes.values():
+        t.join(timeout=60)
+    STOP_FILE.unlink(missing_ok=True)
+    log("Watcher stopped")
+    return 0
+
+
+def stop_loop():
+    if not loop_running():
+        print("The watcher isn't running.")
+        return 0
+    STOP_FILE.touch()
+    print("Asked the watcher to stop; waiting for it to finish what it's checking...")
+    for _ in range(600):
+        if not loop_running():
+            print("Stopped.")
+            return 0
+        time.sleep(1)
+    print("It hasn't stopped after 10 minutes; end pythonw.exe in Task Manager if it's stuck.")
+    return 1
 
 
 # --------------------------------------------------------------------------
@@ -1315,6 +1553,9 @@ def main():
     ap.add_argument("--test-alert", action="store_true")
     ap.add_argument("--summary", action="store_true", help="send the summary of everything now")
     ap.add_argument("--all", action="store_true", help="check everything now, ignoring each entry's schedule")
+    ap.add_argument("--loop", action="store_true", help="keep running and check everything on its own schedule")
+    ap.add_argument("--stop", action="store_true", help="stop the running watcher (started with --loop)")
+    ap.add_argument("--status", action="store_true", help="say whether the watcher is running")
     ap.add_argument("--cinemas", nargs="?", const="", metavar="FILM",
                     help="show each cinema's sessions without saving or alerting (optionally for another film)")
     a = ap.parse_args()
@@ -1350,7 +1591,16 @@ def main():
     elif a.test_alert:
         notify(load_config(), "Price watcher test", "If you can read this, alerts work.")
         print("Sent.")
+    elif a.loop:
+        return loop()
+    elif a.stop:
+        return stop_loop()
+    elif a.status:
+        print("The watcher is running." if loop_running() else "The watcher isn't running.")
     else:
+        lock = take_lock(RUN_LOCK)
+        if lock is None and not a.all:
+            return 0  # the loop (or another run) is already checking; nothing to add
         run(force=a.all)
 
 
