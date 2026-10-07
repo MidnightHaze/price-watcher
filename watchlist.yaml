@@ -254,6 +254,12 @@ searches:
     link_pattern: /products/30th-celebration-   # sealed products only, not the singles
     match: ["30th"]
 
+  - name: Otaku Kulture
+    shop: https://otakukulture.co.za
+    type: shopify-collection      # Shopify; the pokemon-tcg collection holds the 30th lineup
+    collection: pokemon-tcg
+    every: 5m
+
   - name: Takealot
     shop: https://www.takealot.com
     type: takealot                # Takealot's search API; "in stock" means you can add it to cart now
