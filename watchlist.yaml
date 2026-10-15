@@ -224,6 +224,7 @@ searches:
     type: woocommerce
     query: 30th
     every: 5m
+    paused: true                  # Cloudflare has blocked this IP (error 1006) since 4 Oct 2026
 
   # Found by web search on 2 Oct 2026
   - name: Nintendo SA
@@ -246,8 +247,17 @@ searches:
 
   - name: Mithril Vault
     shop: https://mithrilvault.co.za
-    type: shopify-search
-    query: [30th celebration]
+    type: listing                 # left Shopify on 8 Oct 2026; its search shows 60 results, so several queries
+    listing:
+      - https://mithrilvault.co.za/search?q=30th+celebration
+      - https://mithrilvault.co.za/search?q=mini+tin
+      - https://mithrilvault.co.za/search?q=ex+tin
+      - https://mithrilvault.co.za/search?q=ex+box
+      - https://mithrilvault.co.za/search?q=poster+collection
+      - https://mithrilvault.co.za/search?q=tech+sticker
+      - https://mithrilvault.co.za/search?q=premium+collection
+    link_pattern: /products/pokemon-30th-celebration-   # sealed English products, not singles
+    adapter: html                 # stock is in the page data; skip the browser fallback
     match: ["30th"]               # titles here don't say "Pokemon"
     every: 5m
 

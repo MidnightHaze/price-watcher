@@ -229,6 +229,9 @@ def parse_html(page):
     res = parse_jsonld(page) or Result(source="html")
     if res.title is None:
         res.title = meta(page, "og:title")
+    if res.title is None:
+        m = re.search(r"<title>([^<|]+)", page)
+        res.title = html.unescape(m.group(1)).strip() if m else None
     if res.price is None:
         res.price = to_price(
             meta(page, "product:price:amount")
@@ -242,6 +245,16 @@ def parse_html(page):
         m = re.search(r'\\?"current_retail\\?"\s*:\s*([\d.]+)', page)
         if m:
             res.price, res.source = float(m.group(1)), "embedded-json"
+    # Next.js shops (e.g. Mithril Vault) embed each variant's stock count in the page data.
+    variants = re.findall(r'\\?"price\\?":([\d.]+),\\?"compareAt\\?":[^,]*,\\?"quantity\\?":(\d+)', page)
+    if variants and res.in_stock is None:
+        res.in_stock = any(int(q) > 0 for _, q in variants)
+        if res.price is None:
+            # The shown price, so cents vs rand in the data doesn't matter; none while sold out.
+            body = re.sub(r"<script.*?</script>|<[^>]+>", " ", page.split("<h1", 1)[-1], flags=re.S)
+            m = re.search(r"\bR\s?(\d[\d ,]*(?:\.\d\d)?)", body)
+            res.price = to_price(m.group(1)) if m else None
+        res.source = "embedded-json"
     if res.in_stock is None:
         m = re.search(r'\\?"availability_status\\?"\s*:\s*\\?"([A-Z_]+)', page)
         if m:
