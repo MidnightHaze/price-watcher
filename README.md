@@ -104,6 +104,19 @@ some drops as in-store only, and the watcher treats those as not buyable.
    there for a manual run in a console. If you set the task up before this
    change, run `install_task.ps1` again to switch it over.
 
+## Running on GitHub while the PC is offline
+
+`.github/workflows/cloud-watch.yml` runs one pass of `watch.py` on GitHub's
+servers every 5 minutes (GitHub often starts these late). Alerts go to Discord
+through the `WATCHER_DISCORD_WEBHOOK` repo secret (Settings > Secrets and
+variables > Actions); add `WATCHER_NTFY_TOPIC` too for ntfy. `history.db` is
+kept between runs in the Actions cache, so it starts from scratch and the first
+scan of each shop only records what's there. Takealot's 30-second fast lane only
+exists with `--loop`, so here it is checked once per run.
+
+When the PC is back, turn it off: Actions tab > Cloud price watcher > ... >
+Disable workflow. Otherwise both send the same alerts.
+
 ## Each shop and item on its own schedule
 
 Every item and shop search can have its own timing, set on its edit form in

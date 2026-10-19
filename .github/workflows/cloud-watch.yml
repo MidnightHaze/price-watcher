@@ -1,0 +1,64 @@
+# Runs the watcher on GitHub's servers while the home PC is offline.
+# Turn it off once the PC is back (Actions tab > Cloud price watcher > ... > Disable workflow),
+# so the PC and GitHub don't both send the same alerts.
+#
+# Alerts go to Discord through the WATCHER_DISCORD_WEBHOOK repo secret
+# (and ntfy too, if WATCHER_NTFY_TOPIC is set). Nothing private is written to the repo.
+# history.db is carried from run to run in the Actions cache, not committed.
+name: Cloud price watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # GitHub often starts these late, so expect 5 to 15 minutes apart
+  workflow_dispatch:
+
+concurrency:
+  group: cloud-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Africa/Johannesburg   # schedules, only_between and the daily summary use SA time
+      WATCHER_DISCORD_WEBHOOK: ${{ secrets.WATCHER_DISCORD_WEBHOOK }}
+      WATCHER_NTFY_TOPIC: ${{ secrets.WATCHER_NTFY_TOPIC }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Restore history
+        uses: actions/cache/restore@v4
+        with:
+          path: history.db
+          key: watcher-state-${{ github.run_id }}
+          restore-keys: watcher-state-
+
+      - name: Check shops
+        run: python watch.py
+
+      - name: Save history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: history.db
+          key: watcher-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Show log
+        if: always()
+        run: |
+          cat watch.log 2>/dev/null || echo "Nothing was due this run."
+          cat watch.out.log 2>/dev/null || true
