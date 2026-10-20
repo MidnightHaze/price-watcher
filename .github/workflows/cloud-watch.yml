@@ -8,8 +8,10 @@
 name: Cloud price watcher
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"   # GitHub often starts these late, so expect 5 to 15 minutes apart
+  # schedule turned off 2026-10-20: the PC is running the watcher again.
+  # To use the cloud again, restore:
+  # schedule:
+  #   - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:
