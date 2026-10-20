@@ -274,6 +274,25 @@ searches:
     collection: pokemon-tcg
     every: 5m
 
+  - name: Card Legends
+    shop: https://cardlegends.co.za
+    type: shopify-collection      # Cape Town; the 30th collection, ~28 products at RRP
+    collection: 30th-celebration
+    every: 5m
+
+  - name: Card Cache
+    shop: https://cardcache.co.za
+    type: shopify-collection      # Cape Town; 30th collection incl. UPCs, Battle Decks, Figure Collections
+    collection: pokemon-30th-celebration
+    match: ["30th"]               # titles here don't say "Pokemon"
+    every: 5m
+
+  - name: Galaxy Boxx
+    shop: https://galaxyboxx.co.za
+    type: woocommerce
+    query: [30th, celebration]
+    every: 5m
+
   - name: Takealot
     shop: https://www.takealot.com
     type: takealot                # Takealot's search API; "in stock" means you can add it to cart now
