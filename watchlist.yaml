@@ -80,6 +80,39 @@ items:
     adapter: browser
     paused: true   # blocks the watcher (403 / bot check), even with Playwright
 
+  # Keychron V5 Max (keyboard) - daily, alert below R1,800
+  # Wootware has it too but sits behind a Cloudflare bot check, even with Playwright.
+  - url: https://www.takealot.com/keychron-v5-max-wireless-custom-keyboard-brown-switch/PLID98005224
+    name: Keychron V5 Max Brown (Takealot)
+    target_price: 1799
+    every: 1d
+    restock: false
+  - url: https://www.takealot.com/keychron-v5-max-wireless-custom-keyboard-red-switch/PLID98005225
+    name: Keychron V5 Max Red (Takealot)
+    target_price: 1799
+    every: 1d
+    restock: false
+  - url: https://www.takealot.com/keychron-v5-max-wireless-custom-keyboard-banana-switch/PLID98005222
+    name: Keychron V5 Max Banana (Takealot)
+    target_price: 1799
+    every: 1d
+    restock: false
+  - url: https://www.computermania.co.za/products/keychron-v5-max-wireless-custom-keyboard-banana-switch
+    name: Keychron V5 Max Banana (Computer Mania)
+    target_price: 1799
+    every: 1d
+    restock: false
+  - url: https://www.amazon.co.za/dp/B0DCHN4C9G
+    name: Keychron V5 Max Banana (Amazon)
+    target_price: 1799
+    every: 1d
+    restock: false
+  - url: https://www.amazon.co.za/dp/B0DBH52QZR
+    name: Keychron V5 Max Banana UK layout (Amazon)
+    target_price: 1799
+    every: 1d
+    restock: false
+
 # ---------------------------------------------------------------------------
 # Importing from the US: rough landed cost in rand.
 # Check these numbers against your forwarder's quote and adjust.
