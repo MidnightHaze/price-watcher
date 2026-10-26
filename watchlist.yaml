@@ -163,16 +163,18 @@ searches:
       - 30th celebration collection
       - 30th celebration blister
       - 30th anniversary
+      - 30th celebration ultra premium collection
+      - 30th celebration premium collection
 
   - name: Level Up
     shop: https://levelupstore.co.za
     type: shopify-search
-    query: [pokemon 30th, 30th celebration]
+    query: [pokemon 30th, 30th celebration, 30th ultra premium collection, 30th premium collection]
 
   - name: Vitika Imports
     shop: https://vitikaimports.co.za
     type: shopify-search
-    query: [pokemon 30th, 30th celebrations]
+    query: [pokemon 30th, 30th celebrations, 30th ultra premium collection, 30th premium collection]
 
   - name: Toy Kingdom
     shop: https://www.toykingdom.co.za
@@ -182,6 +184,8 @@ searches:
       - https://www.toykingdom.co.za/collections/pokemon
       - https://www.toykingdom.co.za/collections/pokemon?page=2
       - https://www.toykingdom.co.za/collections/pokemon?page=3
+      - https://www.toykingdom.co.za/collections/pokemon?page=4
+      - https://www.toykingdom.co.za/collections/pokemon?page=5
     every: 30m
 
   - name: Toys R Us
@@ -191,6 +195,8 @@ searches:
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=2
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=3
+      - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=4
+      - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=5
     every: 30m
 
   - name: EKD Online
@@ -247,6 +253,8 @@ searches:
       - 30th celebration mini tin
       - 30th celebration poster collection
       - 30th celebration binder
+      - 30th celebration ultra premium collection
+      - 30th celebration premium collection
     every: 5m
 
   - name: Mithril Vault
