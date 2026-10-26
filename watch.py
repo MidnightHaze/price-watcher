@@ -332,20 +332,55 @@ def fetch_target(url):
 TAKEALOT_API = "https://api.takealot.com/rest/v-1-14-0"
 
 
-def fetch_takealot(url):
+_seller_names = {}  # Takealot seller id -> name, as seen so far (buybox items carry only the id)
+
+
+def takealot_offers(d):
+    """Every offer on a Takealot product: (seller name or None, price, buyable, pre-order,
+    selected). The buybox winner is named in seller_detail, other sellers in other_offers."""
+    detail = d.get("seller_detail") or {}
+    if detail.get("seller_id"):
+        _seller_names[str(detail["seller_id"])] = detail.get("display_name")
+    offers = []
+    for c in (d.get("other_offers") or {}).get("conditions") or []:
+        for o in c.get("items") or []:
+            seller = o.get("seller") or {}
+            if seller.get("seller_id"):
+                _seller_names[str(seller["seller_id"])] = seller.get("display_name")
+            if c.get("condition", "New") == "New":
+                offers.append((seller.get("display_name"), to_price(o.get("price")), True, False, False))
+    for i in (d.get("buybox") or {}).get("items") or []:
+        seller_id = (i.get("sponsored_ads_seller_id") or "").lstrip("MR")
+        offers.insert(0, (_seller_names.get(seller_id), to_price(i.get("price")),
+                          bool(i.get("is_add_to_cart_available")), bool(i.get("is_preorder")),
+                          bool(i.get("is_selected"))))
+    return offers
+
+
+def excluded_seller(name, exclude):
+    return bool(name) and any(x.lower() in name.lower() for x in exclude or [])
+
+
+def fetch_takealot(url, exclude_sellers=None):
     """Takealot's product API. A listing stays readable here after it drops out of search,
-    which is what happens while it can't be bought."""
+    which is what happens while it can't be bought. Offers from exclude_sellers (e.g. a
+    scalper) are skipped for the cheapest offer from anyone else; with none left, the
+    listing counts as not in stock."""
     m = re.search(r"PLID(\d+)", url, re.I)
     if not m:
         return fetch_html(url)
     d = get(f"{TAKEALOT_API}/product-details/PLID{m.group(1)}", params={"platform": "desktop"}).json()
-    items = (d.get("buybox") or {}).get("items") or []
-    buy = next((i for i in items if i.get("is_selected")), items[0] if items else {})
-    return Result(title=(d.get("core") or {}).get("title") or d.get("title"),
-                  price=to_price(buy.get("price")),
-                  in_stock=bool(buy.get("is_add_to_cart_available")),
-                  note="pre-order" if buy.get("is_preorder") else "",
-                  source="takealot-api")
+    title = (d.get("core") or {}).get("title") or d.get("title")
+    offers = takealot_offers(d)
+    buy = next((o for o in offers if o[4]), offers[0] if offers else (None, None, False, False, False))
+    if excluded_seller(buy[0], exclude_sellers):
+        rest = [o for o in offers if o[2] and o[1] is not None and not excluded_seller(o[0], exclude_sellers)]
+        if not rest:
+            return Result(title=title, in_stock=False, note=f"only {buy[0]}", source="takealot-api")
+        buy = min(rest, key=lambda o: o[1])
+    seller, price, buyable, preorder, _ = buy
+    note = "pre-order" if preorder else f"sold by {seller}" if seller and buyable else ""
+    return Result(title=title, price=price, in_stock=buyable, note=note, source="takealot-api")
 
 
 class Refused(requests.HTTPError):
@@ -424,11 +459,14 @@ def shop_for(url):
     return host, "html"
 
 
-def check(url, force_adapter=None):
+def check(url, force_adapter=None, exclude_sellers=None):
     shop, adapter = shop_for(url)
-    res = ADAPTERS[force_adapter or adapter](url)
+    if (force_adapter or adapter) == "takealot":
+        res = fetch_takealot(url, exclude_sellers)
+    else:
+        res = ADAPTERS[force_adapter or adapter](url)
     # If nothing useful came back, try a real browser if Playwright is installed.
-    if res.price is None and adapter not in ("browser", "amazon") and not force_adapter:
+    if res.price is None and adapter not in ("browser", "amazon", "takealot") and not force_adapter:
         try:
             res = fetch_rendered(url)
         except ImportError:
@@ -612,6 +650,12 @@ def search_takealot(s, pause):
                          in_stock=bool(buy.get("is_add_to_cart_available")),
                          note="pre-order" if re.search(r"pre-?order", status, re.I) else "",
                          source="takealot-api")
+            if res.in_stock and s.get("exclude_sellers"):
+                # Search doesn't say who sells it; the product page does.
+                pause()
+                checked = fetch_takealot(url, s["exclude_sellers"])
+                checked.title = checked.title or res.title
+                res = checked
             if keep(s, url, res):
                 found[url] = res
     return found
@@ -1077,7 +1121,7 @@ def save_failure(con, cfg, name, url, error, prev):
 def run_searches(cfg, searches, con, pause, now, quiet=False):
     """Scan whole shops for matching products, e.g. every 30th anniversary listing.
     Returns the errors hit, so the fast lane can back off when a shop pushes back."""
-    defaults = cfg.get("search_defaults") or {}
+    defaults = {"exclude_sellers": cfg.get("exclude_sellers"), **(cfg.get("search_defaults") or {})}
     errors = []
     for s in searches:
         s = {**defaults, **s}
@@ -1130,7 +1174,7 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
                 pause()
                 prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
                 try:
-                    shop, res = check(url)
+                    shop, res = check(url, exclude_sellers=s.get("exclude_sellers"))
                 except Exception as e:
                     errors.append(e)
                     save_failure(con, cfg, title, url, e, prev)
@@ -1418,7 +1462,8 @@ def run(force=False, skip_fast=False):
         pause()
         prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
         try:
-            shop, res = check(url, item.get("adapter"))
+            shop, res = check(url, item.get("adapter"),
+                              item.get("exclude_sellers", cfg.get("exclude_sellers")))
         except Exception as e:
             save_failure(con, cfg, item.get("name"), url, e, prev)
             continue
@@ -1686,12 +1731,12 @@ def main():
     sys.stdout.reconfigure(errors="replace")
 
     if a.test:
-        shop, res = check(a.test, a.adapter)
+        shop, res = check(a.test, a.adapter, load_config().get("exclude_sellers"))
         print(f"shop:     {shop}\nparser:   {res.source}\ntitle:    {res.title}\n"
               f"price:    {money(res.price, currency_for(a.test))}\nin stock: {res.in_stock}\nnote:     {res.note}")
     elif a.search:
         cfg = load_config()
-        defaults = cfg.get("search_defaults") or {}
+        defaults = {"exclude_sellers": cfg.get("exclude_sellers"), **(cfg.get("search_defaults") or {})}
         for s in cfg.get("searches") or []:
             if a.search.lower() in (s.get("name") or s["shop"]).lower():
                 found = search_shop({**defaults, **s})

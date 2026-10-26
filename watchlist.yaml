@@ -26,6 +26,11 @@ summary:
 delay_seconds: [3, 7]        # random pause between requests, to be polite
 alert_after_failures: 6     # tell me if a page can't be read this many times in a row
 
+# Takealot marketplace sellers to ignore (a scalper). Matched case-insensitively as part of the
+# seller's name. Their offers are skipped for the cheapest one from another seller; a listing
+# only they sell counts as not in stock. Override per item or search with exclude_sellers: [].
+exclude_sellers: [Megatek]
+
 # Per item:
 #   url:             product page (required)
 #   name:            short label for alerts (optional; page title is used otherwise)
