@@ -61,6 +61,10 @@ items:
     name: 30th ETB (Target)
   - url: https://www.target.com/p/pokemon-30th-celebration-elite-trainer-boxes-2-pack/-/A-1013562555
     name: 30th ETB 2-pack (Target)
+  - url: https://www.target.com/p/-/A-1011407490
+    name: 30th Booster Bundle (Target)
+  - url: https://www.target.com/p/-/A-1010892065
+    name: 30th Greninja ex Box (Target)
   - url: https://www.gamestop.com/toys-games/trading-cards/products/pokemon-trading-card-game-30th-celebration-elite-trainer-box/20036324.html
     name: 30th ETB (GameStop)
     paused: true   # blocks the watcher (403 / bot check), even with Playwright
