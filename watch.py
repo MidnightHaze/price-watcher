@@ -390,9 +390,31 @@ class Refused(requests.HTTPError):
         self.response = type("R", (), {"status_code": 429})()
 
 
-def fetch_amazon(url):
+AOD_OFFER_RE = re.compile(r'<div id="(aod-pinned-offer|aod-offer|aod-footer)"')
+
+
+def amazon_offers(page):
+    """Each offer in Amazon's offer list: (seller, price, buyable), the pinned one first."""
+    starts = [m.start() for m in AOD_OFFER_RE.finditer(page)] + [len(page)]
+    offers = []
+    for a, b in zip(starts, starts[1:]):
+        block = page[a:b]
+        if block.startswith('<div id="aod-footer"'):
+            break
+        whole = re.search(r'class="a-price-whole">([^<]+)<', block)
+        frac = re.search(r'class="a-price-fraction">(\d+)<', block)
+        seller = re.search(r'id="aod-offer-soldBy".*?Sold by\s*(?:<[^>]+>\s*)*([^<]+?)\s*<', block, re.S)
+        offers.append((html.unescape(seller.group(1)) if seller else None,
+                       to_price(f"{whole.group(1)}.{frac.group(1) if frac else '00'}") if whole else None,
+                       "submit.addToCart" in block))
+    return offers
+
+
+def fetch_amazon(url, exclude_sellers=None):
     """Amazon's offer list for one ASIN (about 11 KB, where the product page is 1.4 MB).
-    Amazon hides sold-out listings from its search, so listings are watched by ASIN."""
+    Amazon hides sold-out listings from its search, so listings are watched by ASIN.
+    Offers from exclude_sellers are skipped for the cheapest one from anyone else; with
+    none left, the listing counts as not in stock."""
     m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", url)
     if not m:
         return fetch_html(url)
@@ -402,16 +424,19 @@ def fetch_amazon(url):
     if "validateCaptcha" in page or "api-services-support@amazon.com" in page:
         raise Refused(f"Amazon answered with a robot check for {m.group(1)}")
     title = re.search(r'id="aod-asin-title-text"[^>]*>\s*([^<]+?)\s*<', page)
-    whole = re.search(r'class="a-price-whole">([^<]+)<', page)
-    frac = re.search(r'class="a-price-fraction">(\d+)<', page)
-    seller = re.search(r'id="aod-offer-soldBy".*?Sold by\s*(?:<[^>]+>\s*)*([^<]+?)\s*<', page, re.S)
-    in_stock = "submit.addToCart" in page
-    return Result(title=html.unescape(title.group(1)) if title else None,
-                  price=to_price(f"{whole.group(1)}.{frac.group(1) if frac else '00'}")
-                  if whole and in_stock else None,
-                  in_stock=in_stock,
-                  note=f"sold by {html.unescape(seller.group(1))}" if seller and in_stock else "",
-                  source="amazon-offers")
+    title = html.unescape(title.group(1)) if title else None
+    offers = amazon_offers(page)
+    buyable = [o for o in offers if o[2] and o[1] is not None]
+    allowed = [o for o in buyable if not excluded_seller(o[0], exclude_sellers)]
+    if offers and offers[0] in allowed:
+        buy = offers[0]  # the offer Amazon pins on top, as before
+    elif allowed:
+        buy = min(allowed, key=lambda o: o[1])
+    else:
+        return Result(title=title, in_stock=False,
+                      note=f"only {buyable[0][0]}" if buyable else "", source="amazon-offers")
+    return Result(title=title, price=buy[1], in_stock=True,
+                  note=f"sold by {buy[0]}" if buy[0] else "", source="amazon-offers")
 
 
 ADAPTERS = {
@@ -463,6 +488,8 @@ def check(url, force_adapter=None, exclude_sellers=None):
     shop, adapter = shop_for(url)
     if (force_adapter or adapter) == "takealot":
         res = fetch_takealot(url, exclude_sellers)
+    elif (force_adapter or adapter) == "amazon":
+        res = fetch_amazon(url, exclude_sellers)
     else:
         res = ADAPTERS[force_adapter or adapter](url)
     # If nothing useful came back, try a real browser if Playwright is installed.
@@ -680,7 +707,7 @@ def search_amazon(s, pause):
         if i:
             pause()
         url = f"{s['shop'].rstrip('/')}/dp/{asin}"
-        res = fetch_amazon(url)
+        res = fetch_amazon(url, s.get("exclude_sellers"))
         if keep(s, url, res):
             found[url] = res
     return found
