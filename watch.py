@@ -1160,9 +1160,12 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
             found = search_shop(s, pause)
         except Exception as e:
             errors.append(e)
+            if not quiet:  # the fast lane has its own back-off
+                cool_down(name, e)
             prev = con.execute("SELECT * FROM state WHERE url=?", (s["shop"],)).fetchone()
             save_failure(con, cfg, name, s["shop"], e, prev)
             continue
+        _cooldown.pop(name, None)
         con.execute("UPDATE state SET fails=0 WHERE url=?", (s["shop"],))
         # The first scan of a shop just records what is listed, so you don't get an alert flood.
         marker = f"search:{name}"
@@ -1213,6 +1216,27 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
 
 
 _last_count = {}  # matches per search on the last pass, so the fast lane only logs changes
+_cooldown = {}    # search name -> (resume at, strikes) after the shop answered 403/429/503
+
+
+def cool_down(name, error):
+    """A shop that is rate-limiting us is left alone for a while, doubling each time
+    it happens again (Shopify answers 429 with Retry-After: 60 when we read too often)."""
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) not in BACKOFF_CODES:
+        return
+    try:
+        retry_after = int(response.headers.get("Retry-After", 0))
+    except ValueError:
+        retry_after = 0
+    strikes = _cooldown.get(name, (0, 0))[1] + 1
+    wait = min(max(retry_after, 15 * 60) * 2 ** (strikes - 1), 60 * 60)
+    _cooldown[name] = (time.time() + wait, strikes)
+    log(f"Search '{name}': HTTP {response.status_code}, leaving it alone for {wait // 60} minutes")
+
+
+def cooling_down(s):
+    return _cooldown.get(s.get("name") or s["shop"], (0, 0))[0] > time.time()
 
 
 def search_item(s, name, url, title):
@@ -1471,6 +1495,7 @@ def run(force=False, skip_fast=False):
     searches = [s for s in cfg.get("searches") or [] if s and not s.get("paused")]
     if skip_fast:
         searches = [s for s in searches if not is_fast(s)]
+    searches = [s for s in searches if not cooling_down(s)]
     if not force:
         items = [i for i in items if is_due(con, "item:" + i["url"].strip(), i, cfg, now)]
         searches = [s for s in searches

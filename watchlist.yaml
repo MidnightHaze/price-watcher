@@ -181,13 +181,13 @@ searches:
     shop: https://sealed.aniware.co.za
     type: shopify-collection
     collection: 30th-celebration
-    every: 5m
+    every: 15m             # Shopify answers 429 when its collections are read every 5m
 
   - name: Geekstop
     shop: https://www.gstopza.co.za
     type: shopify-collection
     collection: all-pokemon-cards
-    every: 5m
+    every: 15m             # Shopify answers 429 when its collections are read every 5m
 
   - name: Big Bang Shop
     shop: https://bigbangshop.co.za
@@ -277,7 +277,7 @@ searches:
     shop: https://www.nintendo.co.za
     type: shopify-collection      # the 30th collection; new 30th products show up here
     collection: pokemon-tcg-30th-celebration
-    every: 5m
+    every: 15m             # Shopify answers 429 when its collections are read every 5m
 
   - name: Weebforce
     shop: https://www.weebforce.co.za
@@ -320,20 +320,20 @@ searches:
     shop: https://otakukulture.co.za
     type: shopify-collection      # Shopify; the pokemon-tcg collection holds the 30th lineup
     collection: pokemon-tcg
-    every: 5m
+    every: 15m             # Shopify answers 429 when its collections are read every 5m
 
   - name: Card Legends
     shop: https://cardlegends.co.za
     type: shopify-collection      # Cape Town; the 30th collection, ~28 products at RRP
     collection: 30th-celebration
-    every: 5m
+    every: 15m             # Shopify answers 429 when its collections are read every 5m
 
   - name: Card Cache
     shop: https://cardcache.co.za
     type: shopify-collection      # Cape Town; 30th collection incl. UPCs, Battle Decks, Figure Collections
     collection: pokemon-30th-celebration
     match: ["30th"]               # titles here don't say "Pokemon"
-    every: 5m
+    every: 15m             # Shopify answers 429 when its collections are read every 5m
 
   - name: Galaxy Boxx
     shop: https://galaxyboxx.co.za
