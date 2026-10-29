@@ -63,6 +63,7 @@ class Result:
     in_stock: bool | None = None
     note: str = ""  # e.g. "pre-order", or which parser was used
     source: str = ""
+    cart_url: str | None = None  # a link to buy the chosen offer (Amazon: that seller pinned)
 
 
 def log(msg):
@@ -394,7 +395,8 @@ AOD_OFFER_RE = re.compile(r'<div id="(aod-pinned-offer|aod-offer|aod-footer)"')
 
 
 def amazon_offers(page):
-    """Each offer in Amazon's offer list: (seller, price, buyable), the pinned one first."""
+    """Each offer in Amazon's offer list: (seller, price, buyable, seller id), the pinned
+    one first. Offers sold by Amazon itself may have no seller id."""
     starts = [m.start() for m in AOD_OFFER_RE.finditer(page)] + [len(page)]
     offers = []
     for a, b in zip(starts, starts[1:]):
@@ -404,9 +406,11 @@ def amazon_offers(page):
         whole = re.search(r'class="a-price-whole">([^<]+)<', block)
         frac = re.search(r'class="a-price-fraction">(\d+)<', block)
         seller = re.search(r'id="aod-offer-soldBy".*?Sold by\s*(?:<[^>]+>\s*)*([^<]+?)\s*<', block, re.S)
+        seller_id = re.search(r'[?&]seller=([A-Z0-9]+)', block)
         offers.append((html.unescape(seller.group(1)) if seller else None,
                        to_price(f"{whole.group(1)}.{frac.group(1) if frac else '00'}") if whole else None,
-                       "submit.addToCart" in block))
+                       "submit.addToCart" in block,
+                       seller_id.group(1) if seller_id else None))
     return offers
 
 
@@ -435,8 +439,12 @@ def fetch_amazon(url, exclude_sellers=None):
     else:
         return Result(title=title, in_stock=False,
                       note=f"only {buyable[0][0]}" if buyable else "", source="amazon-offers")
+    # amazon.co.za has no add-to-cart link (/gp/aws/cart/add.html is a 404, and its cart
+    # only adds on a POST with a CSRF token), so this opens the product page with the chosen
+    # seller's offer in the buy box, one tap from the basket.
+    cart = f"https://{host}/dp/{m.group(1)}" + (f"?smid={buy[3]}" if buy[3] else "")
     return Result(title=title, price=buy[1], in_stock=True,
-                  note=f"sold by {buy[0]}" if buy[0] else "", source="amazon-offers")
+                  note=f"sold by {buy[0]}" if buy[0] else "", source="amazon-offers", cart_url=cart)
 
 
 ADAPTERS = {
@@ -929,9 +937,10 @@ def print_compare(cfg, con):
 # Alerts
 # --------------------------------------------------------------------------
 
-def notify(cfg, title, body, url=None, urgent=False, highlight=None):
+def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=None):
     """highlight: the shop name, for a shop with `highlight: true`. Its alerts get the
-    loudest ntfy priority, their own Discord colour and the shop name up front."""
+    loudest ntfy priority, their own Discord colour and the shop name up front.
+    cart_url: a link that opens the chosen offer ready to buy, shown as "Buy this offer"."""
     if highlight:
         title = f"🚨 {highlight.upper()}: {title}"
     ntfy = cfg.get("ntfy") or {}
@@ -940,6 +949,8 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None):
                    "Tags": "rotating_light,shopping_cart" if highlight else "shopping_cart"}
         if url:
             headers["Click"] = url
+        if cart_url:
+            headers["Actions"] = f"view, Buy this offer, {cart_url}"
         if highlight:
             headers["Priority"] = "max"
         elif urgent:
@@ -953,7 +964,8 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None):
 
     webhook = (cfg.get("discord") or {}).get("webhook")
     if webhook:
-        embed = {"title": title[:256], "description": body[:4000],
+        desc = body[:3000] + (f"\n\n**[🛒 Buy this offer]({cart_url})**" if cart_url else "")
+        embed = {"title": title[:256], "description": desc[:4096],
                  "color": 0xFF9800 if highlight else 0xE53935 if urgent else 0x3B82F6}
         if url:
             embed["url"] = url
@@ -975,7 +987,8 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None):
         msg["Subject"] = title
         msg["From"] = email["from"]
         msg["To"] = email.get("to", email["from"])
-        msg.set_content(body + (f"\n\n{url}" if url else ""))
+        msg.set_content(body + (f"\n\n{url}" if url else "") +
+                        (f"\n\nBuy this offer: {cart_url}" if cart_url else ""))
         try:
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
                 s.login(email["from"], password)
@@ -1114,7 +1127,8 @@ def save(con, cfg, item, url, shop, res, prev, quiet=False):
 
     for title, body, urgent in decide_alerts(item, res, prev):
         log(f"ALERT {title}")
-        notify(cfg, title, body, url, urgent, highlight=item.get("highlight"))
+        notify(cfg, title, body, url, urgent, highlight=item.get("highlight"),
+               cart_url=res.cart_url if res.in_stock else None)
 
     lowest = res.price
     if prev and prev["lowest"] is not None:
@@ -1189,7 +1203,8 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
                     title = f"New listing at {name}"
                     log(f"ALERT {title}: {res.title}")
                     notify(cfg, title, f"{res.title} ({money(res.price)}, {stock})",
-                           url, urgent=bool(res.in_stock), highlight=highlight)
+                           url, urgent=bool(res.in_stock), highlight=highlight,
+                           cart_url=res.cart_url if res.in_stock else None)
             prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
             save(con, cfg, search_item(s, name, url, res.title), url, name, res, prev, quiet)
 
