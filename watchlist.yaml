@@ -7,9 +7,14 @@ ntfy:
   # The Settings page in the GUI saves it there for you.
   {}
 
-# Highlighted shops' alerts (Takealot, Amazon, Target) also ping everyone in the Discord channel.
+# Who each kind of Discord message pings. Use "@everyone", "@here", a role as "<@&ROLE_ID>"
+# or a person as "<@USER_ID>" (Discord: Settings > Advanced > Developer Mode, then right-click
+# the role or person > Copy ID). Leave one empty ("") to post without pinging anyone.
 discord:
-  highlight_mention: "@everyone"
+  mentions:
+    highlight: "@everyone"  # stock, price and new-listing alerts at highlighted shops (Takealot, Amazon, Target)
+    stock: ""               # stock and price alerts at every other shop
+    error: ""               # the watcher can't read a page, or a shop keeps refusing it
 
 email:
   enabled: false
@@ -163,7 +168,7 @@ compare:
 #              needs the watcher running with --loop; jitter: [min, max] randomises the seconds.
 #   rotate_queries: true   use one query per check, taking turns
 #   track_listings: true   keep checking listings directly once they drop out of the search
-#   highlight: true        loudest alerts for this shop (discord: highlight_mention: "@everyone" to ping)
+#   highlight: true        loudest alerts for this shop (who it pings: discord: mentions: highlight)
 # ---------------------------------------------------------------------------
 search_defaults:
   match: ["pok[eé]mon", "30th"]                          # all must match title or URL

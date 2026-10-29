@@ -137,8 +137,11 @@ of `asins`; `only_sellers: [Amazon.com]` for amazon.com) are watched this way to
 Takealot also has `rotate_queries` (one query per check), `track_listings` (keep
 checking listings directly after Takealot hides them from search, which it does
 while they can't be bought) and `highlight` (loudest alerts: max ntfy priority,
-orange in Discord, TAKEALOT in the title; add `highlight_mention: "@everyone"`
-under `discord:` in secrets.yaml or watchlist.yaml to make Discord ping).
+orange in Discord, TAKEALOT in the title). Who Discord pings is set per kind of
+message under `discord: mentions:` in watchlist.yaml: `highlight` (alerts at
+highlighted shops), `stock` (alerts at other shops) and `error` (a page the watcher
+can't read, a shop refusing it), each `"@everyone"`, a role `"<@&ROLE_ID>"`, a person
+`"<@USER_ID>"` or `""` for no ping.
 
 Anything without `every` uses `default_every` (2h unless you change it on the
 Settings page). Each shop can also have its own `match`, `exclude` and

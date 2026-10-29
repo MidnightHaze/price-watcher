@@ -973,10 +973,12 @@ def print_compare(cfg, con):
 # Alerts
 # --------------------------------------------------------------------------
 
-def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=None):
+def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=None, error=False):
     """highlight: the shop name, for a shop with `highlight: true`. Its alerts get the
     loudest ntfy priority, their own Discord colour and the shop name up front.
-    cart_url: a link that opens the chosen offer ready to buy, shown as "Buy this offer"."""
+    cart_url: a link that opens the chosen offer ready to buy, shown as "Buy this offer".
+    error: a problem with the watcher itself (a page it can't read, a shop refusing it).
+    Who Discord pings for each kind is set under discord: mentions: in watchlist.yaml."""
     if highlight:
         title = f"🚨 {highlight.upper()}: {title}"
     ntfy = cfg.get("ntfy") or {}
@@ -1006,9 +1008,12 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=No
         if url:
             embed["url"] = url
         payload = {"username": "Price Watcher", "embeds": [embed]}
-        if highlight:
-            # Plain text shows in the phone notification; an optional mention makes it ping.
-            mention = (cfg.get("discord") or {}).get("highlight_mention")
+        discord = cfg.get("discord") or {}
+        mentions = discord.get("mentions") or {}
+        kind = "error" if error else "highlight" if highlight else "stock" if urgent else None
+        mention = mentions.get(kind) or (discord.get("highlight_mention") if kind == "highlight" else None)
+        if highlight or mention:
+            # Plain text shows in the phone notification; a mention makes it ping.
             payload["content"] = f"{mention + ' ' if mention else ''}{title}"[:2000]
         try:
             r = requests.post(webhook, json=payload, timeout=20)
@@ -1192,7 +1197,7 @@ def save_failure(con, cfg, name, url, error, prev):
     log(f"FAIL  {url}  ({error})")
     if fails == cfg.get("alert_after_failures", 6):
         notify(cfg, "Watcher can't read a page",
-               f"{name or url} has failed {fails} checks in a row: {error}", url)
+               f"{name or url} has failed {fails} checks in a row: {error}", url, error=True)
 
 
 def run_searches(cfg, searches, con, pause, now, quiet=False):
@@ -1678,7 +1683,8 @@ def fast_lane(name, stop):
                 if strikes == 3:  # a single refusal is routine; say so once it keeps happening
                     notify(cfg, f"{name} is refusing the watcher",
                            f"{name} answered HTTP {min(refused)} three times running, so it is checked "
-                           f"less often (up to every {BACKOFF_MAX // 60} minutes) until it answers again.")
+                           f"less often (up to every {BACKOFF_MAX // 60} minutes) until it answers again.",
+                           error=True)
             elif strikes and not errors:
                 log(f"Fast lane '{name}': back to normal speed")
                 strikes = 0
