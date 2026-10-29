@@ -330,6 +330,38 @@ def fetch_target(url):
     return res
 
 
+def target_stock(fulfillment):
+    """Ship-to-home status: (in stock, pre-order, how many Target says it can sell, or None)."""
+    ship = (fulfillment or {}).get("shipping_options") or {}
+    status = ship.get("availability_status", "")
+    return (status in ("IN_STOCK", "LIMITED_STOCK", "PRE_ORDER_SELLABLE"), status.startswith("PRE_ORDER"),
+            ship.get("available_to_promise_quantity"))
+
+
+def search_target(s, pause):
+    """A fixed list of Target TCINs (the number after /A- in the link), read 20 at a time
+    in one request each. Target's own search leaves out what it has sold out of, and fills
+    up with marketplace resellers, so items are watched by TCIN, like Amazon's ASINs."""
+    found = {}
+    tcins = [str(t) for t in as_list(s.get("tcins"))]
+    for i in range(0, len(tcins), 20):
+        if i:
+            pause()
+        r = get(f"{TARGET_API}/product_summary_with_fulfillment_v1", params={
+            "key": TARGET_KEY, "tcins": ",".join(tcins[i:i + 20]), "store_id": "1263",
+            "required_store_id": "1263", "zip": "19801", "state": "DE", "channel": "WEB"})
+        for p in ((r.json().get("data") or {}).get("product_summaries")) or []:
+            title = ((p.get("item") or {}).get("product_description") or {}).get("title")
+            in_stock, pre_order, qty = target_stock(p.get("fulfillment"))
+            note = "pre-order" if pre_order else f"{int(qty)} available" if in_stock and qty else ""
+            url = f"https://www.target.com/p/-/A-{p['tcin']}"
+            res = Result(title=html.unescape(title) if title else None, in_stock=in_stock, note=note,
+                         price=to_price((p.get("price") or {}).get("current_retail")), source="target-api")
+            if keep(s, url, res):
+                found[url] = res
+    return found
+
+
 TAKEALOT_API = "https://api.takealot.com/rest/v-1-14-0"
 
 
@@ -414,11 +446,12 @@ def amazon_offers(page):
     return offers
 
 
-def fetch_amazon(url, exclude_sellers=None):
+def fetch_amazon(url, exclude_sellers=None, only_sellers=None):
     """Amazon's offer list for one ASIN (about 11 KB, where the product page is 1.4 MB).
     Amazon hides sold-out listings from its search, so listings are watched by ASIN.
     Offers from exclude_sellers are skipped for the cheapest one from anyone else; with
-    none left, the listing counts as not in stock."""
+    none left, the listing counts as not in stock. only_sellers keeps just those sellers'
+    offers (amazon.com: [Amazon.com], as resellers there always have stock at a mark-up)."""
     m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", url)
     if not m:
         return fetch_html(url)
@@ -431,7 +464,8 @@ def fetch_amazon(url, exclude_sellers=None):
     title = html.unescape(title.group(1)) if title else None
     offers = amazon_offers(page)
     buyable = [o for o in offers if o[2] and o[1] is not None]
-    allowed = [o for o in buyable if not excluded_seller(o[0], exclude_sellers)]
+    allowed = [o for o in buyable if not excluded_seller(o[0], exclude_sellers)
+               and (not only_sellers or excluded_seller(o[0], only_sellers))]
     if offers and offers[0] in allowed:
         buy = offers[0]  # the offer Amazon pins on top, as before
     elif allowed:
@@ -474,6 +508,7 @@ SHOPS = {
     "rocketgrunttcg.co.za": "woocommerce",
     "takealot.com": "takealot",
     "amazon.co.za": "amazon",
+    "amazon.com": "amazon",             # US; like Target, it needs a parcel forwarder
     # US shops. None ship to South Africa, so these need a US parcel forwarder.
     "target.com": "target",
     "gamestop.com": "html",
@@ -481,7 +516,7 @@ SHOPS = {
 }
 
 # Shops that don't price in rand. Prices from these are converted to a landed rand cost.
-CURRENCY = {"target.com": "USD", "gamestop.com": "USD", "pokemoncenter.com": "USD"}
+CURRENCY = {"target.com": "USD", "amazon.com": "USD", "gamestop.com": "USD", "pokemoncenter.com": "USD"}
 
 
 def shop_for(url):
@@ -715,7 +750,7 @@ def search_amazon(s, pause):
         if i:
             pause()
         url = f"{s['shop'].rstrip('/')}/dp/{asin}"
-        res = fetch_amazon(url, s.get("exclude_sellers"))
+        res = fetch_amazon(url, s.get("exclude_sellers"), s.get("only_sellers"))
         if keep(s, url, res):
             found[url] = res
     return found
@@ -773,6 +808,7 @@ SEARCHERS = {
     "checkers": search_checkers,
     "amazon": search_amazon,
     "takealot": search_takealot,
+    "target": search_target,
     "shopify-collection": search_shopify_collection,
     "shopify-search": search_shopify_suggest,
     "woocommerce": search_woocommerce,
@@ -1557,9 +1593,9 @@ LOOP_LOCK = HERE / "watch.loop.lock"  # held while the loop runs: only one loop 
 RUN_LOCK = HERE / "watch.lock"        # held by whoever is checking (the loop, or a one-off run)
 STOP_FILE = HERE / "watch.stop"       # python watch.py --stop creates it; the loop exits
 LOOP_TICK = 20
-BACKOFF_CODES = {403, 429, 503}       # the shop is refusing or rate-limiting us (Amazon: 503)
-BACKOFF_EVERY = 10 * 60               # then check it only every 10 minutes...
-BACKOFF_FOR = 60 * 60                 # ...for an hour
+BACKOFF_CODES = {403, 429, 435, 503}  # the shop is refusing or rate-limiting us (Amazon: 503, Target: 435)
+BACKOFF_FIRST = 2 * 60                # a fast lane that is refused waits 2 minutes, then 4, 8...
+BACKOFF_MAX = 20 * 60                 # ...up to 20, and is back to full speed after one clean pass
 
 
 def take_lock(path):
@@ -1610,7 +1646,7 @@ def fast_lane(name, stop):
     seconds within `jitter` (e.g. [25, 40]) so the requests don't tick like a clock."""
     con = db()
     con.row_factory = sqlite3.Row
-    turn, backoff_until = 0, 0.0
+    turn, strikes = 0, 0
     log(f"Fast lane '{name}' started")
     while not stop.is_set():
         wait = 30
@@ -1622,12 +1658,6 @@ def fast_lane(name, stop):
                 break
             jitter = s.get("jitter")
             wait = random.uniform(*jitter) if jitter else parse_every(s["every"]) * 60
-            backing_off = time.time() < backoff_until
-            if backing_off:
-                wait = BACKOFF_EVERY
-            elif backoff_until:
-                log(f"Fast lane '{name}': back to normal speed")
-                backoff_until = 0.0
             now = datetime.now()
             if not in_window(s.get("only_between") or cfg.get("only_between"), now):
                 stop.wait(60)
@@ -1642,14 +1672,16 @@ def fast_lane(name, stop):
             codes = {getattr(getattr(e, "response", None), "status_code", None) for e in errors}
             refused = codes & BACKOFF_CODES
             if refused:
-                if not backing_off:
-                    log(f"Fast lane '{name}': got HTTP {min(refused)}, checking every "
-                        f"{BACKOFF_EVERY // 60} minutes for the next {BACKOFF_FOR // 60} minutes")
+                strikes += 1
+                wait = min(BACKOFF_FIRST * 2 ** (strikes - 1), BACKOFF_MAX) * random.uniform(0.8, 1.2)
+                log(f"Fast lane '{name}': got HTTP {min(refused)}, waiting {wait / 60:.0f} minutes")
+                if strikes == 3:  # a single refusal is routine; say so once it keeps happening
                     notify(cfg, f"{name} is refusing the watcher",
-                           f"{name} answered HTTP {min(refused)}, so it is now checked every "
-                           f"{BACKOFF_EVERY // 60} minutes for the next {BACKOFF_FOR // 60} minutes.")
-                backoff_until = time.time() + BACKOFF_FOR
-                wait = BACKOFF_EVERY
+                           f"{name} answered HTTP {min(refused)} three times running, so it is checked "
+                           f"less often (up to every {BACKOFF_MAX // 60} minutes) until it answers again.")
+            elif strikes and not errors:
+                log(f"Fast lane '{name}': back to normal speed")
+                strikes = 0
         except Exception:
             crash(f"fast lane '{name}'")
         stop.wait(wait)

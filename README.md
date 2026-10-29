@@ -130,7 +130,10 @@ the GUI or in `watchlist.yaml`:
 
 An `every` under a minute (`30s`) gets a fast lane of its own while the watcher
 runs with `--loop`, with `jitter: [25, 40]` to vary the gap. If the shop answers
-HTTP 403 or 429, that lane slows to every 10 minutes for an hour and sends an alert.
+HTTP 403, 429, 435 (Target) or 503 (Amazon), that lane waits 2 minutes, then 4, 8 and
+up to 20, and is back to full speed after one clean check; it alerts after 3 refusals
+in a row. Target (`type: target`, a list of `tcins`) and Amazon (`type: amazon`, a list
+of `asins`; `only_sellers: [Amazon.com]` for amazon.com) are watched this way too.
 Takealot also has `rotate_queries` (one query per check), `track_listings` (keep
 checking listings directly after Takealot hides them from search, which it does
 while they can't be bought) and `highlight` (loudest alerts: max ntfy priority,

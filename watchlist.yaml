@@ -7,6 +7,10 @@ ntfy:
   # The Settings page in the GUI saves it there for you.
   {}
 
+# Highlighted shops' alerts (Takealot, Amazon, Target) also ping everyone in the Discord channel.
+discord:
+  highlight_mention: "@everyone"
+
 email:
   enabled: false
   # from / to addresses go in secrets.yaml. The Gmail app password goes in the
@@ -62,12 +66,7 @@ items:
 
   # --- US shops (prices in USD). None ship to South Africa: you need a US
   # parcel forwarder address. The watcher converts these to a landed rand cost.
-  - url: https://www.target.com/p/pok-233-mon-trading-card-game-30th-celebration-elite-trainer-box/-/A-1010892076
-    name: 30th ETB (Target)
-  - url: https://www.target.com/p/-/A-1011407490
-    name: 30th Booster Bundle (Target)
-  - url: https://www.target.com/p/-/A-1012422107
-    name: 30th Mini Tin (Target)
+  # Target's 30th and Delta Reign items are in the fast "Target" search below.
   - url: https://www.gamestop.com/toys-games/trading-cards/products/pokemon-trading-card-game-30th-celebration-elite-trainer-box/20036324.html
     name: 30th ETB (GameStop)
     paused: true   # blocks the watcher (403 / bot check), even with Playwright
@@ -347,7 +346,7 @@ searches:
     query: [pokemon 30th celebration, pokemon tcg 30th, pokemon 30th booster bundle]
     rotate_queries: true          # one query per check, taking turns
     every: 30s                    # its own fast lane while the watcher runs with --loop
-    jitter: [25, 40]              # ...a random 25-40 s apart; on HTTP 403/429 it slows to 10 min for an hour
+    jitter: [25, 40]              # ...a random 25-40 s apart; on HTTP 403/429 it waits 2 min, then 4, 8... up to 20
     track_listings: true          # Takealot hides listings from search while they can't be bought,
                                   # so every listing it has shown is also checked directly
     highlight: true               # loudest alerts: max ntfy priority, orange in Discord, TAKEALOT up front
@@ -374,7 +373,71 @@ searches:
       - B0H784PD4X                # Ultra-Premium Collection
     per_pass: 4                   # 4 ASINs per check, taking turns: each is read every ~4 min
     every: 30s                    # (all 16 every minute got HTTP 503 most of the time)
-    jitter: [45, 75]              # 45-75 s apart; on a 503 or robot check, 10 min for an hour
+    jitter: [45, 75]              # 45-75 s apart; on a 503 or robot check: 2 min, then 4, 8... up to 20
+    highlight: true
+
+  - name: Amazon US
+    shop: https://www.amazon.com
+    type: amazon
+    only_sellers: [Amazon.com]    # resellers always have it at a mark-up; alert when Amazon itself sells
+    match: []                     # a hand-picked list: no title filter, and prices are in USD
+    min_price: 0
+    alert_new: false
+    asins:                        # the Pokemon-made listings on amazon.com (some differ from amazon.co.za)
+      - B0H78BB9TY                # 30th Elite Trainer Box
+      - B0H783FY5Z                # 30th Booster Bundle
+      - B0H784PD4X                # 30th Ultra-Premium Collection
+      - B0H77VZBX4                # 30th Tech Sticker Collection
+      - B0H8T2LY44                # 30th Tech Sticker Collection - Lucario
+      - B0H78194FC                # 30th Greninja ex Box
+      - B0H8ST3H4D                # 30th Sylveon ex Box
+      - B0H7818RCM                # 30th Pokemon ex Box
+      - B0H7F8BHC3                # 30th Mini Tin
+      - B0H8SRYNCB                # 30th Mini Tin - Pikachu (Night)
+      - B0H8STC24N                # 30th Mini Tin - Zapdos
+      - B0H8T1JVG5                # 30th Mini Tin - Mewtwo
+      - B0H8T1JGDG                # 30th Poster Collection
+      - B0H77W4411                # 30th Poster Collection (second listing)
+      - B0H7FR54KK                # 30th Battle Deck
+      - B0H7FDBNSB                # 30th Knock Out Collection
+      - B0H788HLPY                # 30th Figure Collection
+      - B0H7815T4Y                # 30th Ditto Premium Collection
+      - B0HG3MQDWP                # Delta Reign Elite Trainer Box
+      - B0HG3RVZLW                # Delta Reign Booster Bundle
+      - B0HGTBCCXX                # Delta Reign Booster Display
+      - B0HG47DGH4                # Delta Reign Build & Battle Box
+    per_pass: 3                   # 3 ASINs per check, taking turns: each is read every ~2-3 min
+    every: 20s
+    jitter: [15, 25]              # on a 503 or robot check: 2 min, then 4, 8... up to 20
+    highlight: true
+
+  - name: Target
+    shop: https://www.target.com
+    type: target                  # Target's product API, 20 items per request; stock = ship to home
+    match: []                     # a hand-picked list: no title filter, and prices are in USD
+    min_price: 0
+    alert_new: false
+    tcins:                        # Target-sold listings only (the number after /A- in the link)
+      - 1010892076                # 30th Elite Trainer Box
+      - 1011407490                # 30th Booster Bundle
+      - 1012850570                # 30th Ultra-Premium Collection - Day
+      - 1012850572                # 30th Ultra-Premium Collection - Night
+      - 1010892078                # 30th Tech Sticker Collection (Lucario or Alolan Exeggutor)
+      - 1010892065                # 30th Greninja ex Box
+      - 1010892068                # 30th Sylveon ex Box
+      - 1010892069                # 30th Tin (Sylveon or Greninja)
+      - 1012422107                # 30th Mini Tin
+      - 1010892067                # 30th Poster Collection
+      - 1010892074                # 30th Binder Collection
+      - 1010892070                # 30th Knock Out Collection
+      - 1010892071                # 30th Battle Deck - Umbreon ex
+      - 1010892075                # 30th Battle Deck - Espeon ex
+      - 1012850573                # 30th Figure Collection - Mewtwo
+      - 1013166573                # Delta Reign Three-Booster Blister
+      - 1013166578                # Delta Reign Booster Bundle
+      - 1013166576                # Delta Reign Booster Display
+    every: 15s                    # one request covers all of these
+    jitter: [12, 20]              # on HTTP 435/429/403: 2 min, then 4, 8... up to 20
     highlight: true
 
   - name: Checkers
