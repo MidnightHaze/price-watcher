@@ -1597,6 +1597,7 @@ def run(force=False, skip_fast=False):
 LOOP_LOCK = HERE / "watch.loop.lock"  # held while the loop runs: only one loop at a time
 RUN_LOCK = HERE / "watch.lock"        # held by whoever is checking (the loop, or a one-off run)
 STOP_FILE = HERE / "watch.stop"       # python watch.py --stop creates it; the loop exits
+STOPPED_FILE = HERE / "watch.stopped" # left by a loop that was stopped on purpose: --keepalive leaves it be
 LOOP_TICK = 20
 BACKOFF_CODES = {403, 429, 435, 503}  # the shop is refusing or rate-limiting us (Amazon: 503, Target: 435)
 BACKOFF_FIRST = 2 * 60                # a fast lane that is refused waits 2 minutes, then 4, 8...
@@ -1702,6 +1703,7 @@ def loop():
         print("The watcher is already running. Stop it with: python watch.py --stop")
         return 1
     STOP_FILE.unlink(missing_ok=True)
+    STOPPED_FILE.unlink(missing_ok=True)
     run_lock = take_lock(RUN_LOCK)
     while run_lock is None and not STOP_FILE.exists():
         time.sleep(5)  # a one-off run (the old scheduled task, say) is still going
@@ -1727,8 +1729,27 @@ def loop():
     for t in lanes.values():
         t.join(timeout=60)
     STOP_FILE.unlink(missing_ok=True)
+    STOPPED_FILE.touch()
     log("Watcher stopped")
     return 0
+
+
+def keepalive():
+    """Run by the keep-alive task every few minutes: start the loop again if it died
+    (killed, crashed), but not if it was stopped on purpose with --stop."""
+    if loop_running() or STOPPED_FILE.exists():
+        return 0
+    logfile = HERE / "watch.log"
+    since = datetime.fromtimestamp(logfile.stat().st_mtime) if logfile.exists() else None
+    down = f" (quiet since {since:%d %b %H:%M})" if since else ""
+    log(f"Keep-alive: the watcher wasn't running{down}; starting it again")
+    try:
+        notify(load_config(), "Price watcher restarted",
+               f"The watcher had stopped without being asked to{down}, so it was started again.",
+               error=True)
+    except Exception:
+        crash("keep-alive alert")
+    return loop()
 
 
 def stop_loop():
@@ -1828,6 +1849,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="check everything now, ignoring each entry's schedule")
     ap.add_argument("--loop", action="store_true", help="keep running and check everything on its own schedule")
     ap.add_argument("--stop", action="store_true", help="stop the running watcher (started with --loop)")
+    ap.add_argument("--keepalive", action="store_true",
+                    help="start the watcher if it died, unless it was stopped with --stop (for the keep-alive task)")
     ap.add_argument("--status", action="store_true", help="say whether the watcher is running")
     ap.add_argument("--cinemas", nargs="?", const="", metavar="FILM",
                     help="show each cinema's sessions without saving or alerting (optionally for another film)")
@@ -1866,6 +1889,8 @@ def main():
         print("Sent.")
     elif a.loop:
         return loop()
+    elif a.keepalive:
+        return keepalive()
     elif a.stop:
         return stop_loop()
     elif a.status:

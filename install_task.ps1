@@ -27,7 +27,13 @@ if ($AtLogon) {
     -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)
   Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
   Start-ScheduledTask -TaskName $Name
+  # A second task looks every 5 minutes and starts the watcher again if it died (killed, crashed).
+  # It leaves a watcher stopped with stop_watcher.bat alone.
+  $kaAction = New-ScheduledTaskAction -Execute $pythonw -Argument "watch.py --keepalive" -WorkingDirectory $PSScriptRoot
+  $kaTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
+  Register-ScheduledTask -TaskName "$Name KeepAlive" -Action $kaAction -Trigger $kaTrigger -Settings $settings -Force | Out-Null
   Write-Host "Scheduled '$Name' to run the watcher continuously from logon, and started it now."
+  Write-Host "'$Name KeepAlive' starts it again within 5 minutes if it ever dies."
   Write-Host "Stop it for now with stop_watcher.bat; it starts again at your next logon."
 } else {
   $action = New-ScheduledTaskAction -Execute $pythonw -Argument "watch.py" -WorkingDirectory $PSScriptRoot
