@@ -175,7 +175,10 @@ search_defaults:
   # Skips single cards, reserved listings and non-English products.
   exclude: ["holofoil", "funko", "only for", "reserved",
             "chinese", "japanese", "korean", "thai", "indonesian", "simplified", "traditional",
-            '\b(jp|jpn|cn|kr|sc|tc)\b']
+            '\b(jp|jpn|cn|kr|sc|tc)\b',
+            # Riv already has the 30th Umbreon ex / Espeon ex Battle Decks. Some listings
+            # don't name the Pokémon ("30th Celebration Battle Deck"); the set has no others.
+            'battle deck.*(umbreon|espeon)|(umbreon|espeon).*battle deck|30th.{0,30}battle.?deck']
   min_price: 150                                          # skips single cards
   alert_new: true
   restock: true
@@ -371,7 +374,7 @@ searches:
       - B0H77VZBX4                # Tech Sticker Collection
       - B0HGNCYZSC                # Tech Sticker Collection - Lucario
       - B0HGNZ1D23                # Tech Sticker Collection - Alolan Exeggutor
-      - B0H7FR54KK                # Battle Deck
+      # - B0H7FR54KK              # Battle Deck (Riv has both, so not watched)
       - B0H7FDBNSB                # Knock Out Collection
       - B0H788HLPY                # Figure Collection
       - B0H7815T4Y                # Ditto Premium Collection
@@ -403,7 +406,7 @@ searches:
       - B0H8T1JVG5                # 30th Mini Tin - Mewtwo
       - B0H8T1JGDG                # 30th Poster Collection
       - B0H77W4411                # 30th Poster Collection (second listing)
-      - B0H7FR54KK                # 30th Battle Deck
+      # - B0H7FR54KK              # 30th Battle Deck (Riv has both, so not watched)
       - B0H7FDBNSB                # 30th Knock Out Collection
       - B0H788HLPY                # 30th Figure Collection
       - B0H7815T4Y                # 30th Ditto Premium Collection
@@ -435,8 +438,8 @@ searches:
       - 1010892067                # 30th Poster Collection
       - 1010892074                # 30th Binder Collection
       - 1010892070                # 30th Knock Out Collection
-      - 1010892071                # 30th Battle Deck - Umbreon ex
-      - 1010892075                # 30th Battle Deck - Espeon ex
+      # - 1010892071              # 30th Battle Deck - Umbreon ex (Riv has it)
+      # - 1010892075              # 30th Battle Deck - Espeon ex (Riv has it)
       - 1012850573                # 30th Figure Collection - Mewtwo
       - 1013166573                # Delta Reign Three-Booster Blister
       - 1013166578                # Delta Reign Booster Bundle
