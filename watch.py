@@ -1721,6 +1721,8 @@ def rush_factor(cfg, now):
 
 _last_good = {}   # lane name -> time of its last clean pass, for the gone-quiet alarm
 _quiet = set()    # lanes already reported as quiet, so it's one message per quiet spell
+_probing = set()  # lanes of a shop that blocks us (probe_every), tried rarely and not called quiet
+PROBE_AFTER = 3   # refusals in a row before a lane with probe_every switches to probing
 
 
 def search_name(s):
@@ -1734,7 +1736,13 @@ def fast_lane(name, stop):
     con.row_factory = sqlite3.Row
     turn, strikes = 0, 0
     _last_good[name] = time.time()
-    log(f"Fast lane '{name}' started")
+    s = next((x for x in load_config().get("searches") or [] if x and search_name(x) == name), {})
+    row = con.execute("SELECT fails FROM state WHERE url=?", (s.get("shop"),)).fetchone()
+    if s.get("probe_every") and row and (row["fails"] or 0) >= PROBE_AFTER:
+        # Still blocked from before the restart: carry on probing rather than knocking 3 times again.
+        strikes = PROBE_AFTER
+        _probing.add(name)
+    log(f"Fast lane '{name}' started" + (" (probing: it was refusing the watcher)" if name in _probing else ""))
     while not stop.is_set():
         wait = 30
         try:
@@ -1767,15 +1775,27 @@ def fast_lane(name, stop):
             if refused:
                 strikes += 1
                 wait = min(BACKOFF_FIRST * 2 ** (strikes - 1), BACKOFF_MAX) * random.uniform(0.8, 1.2)
+                probe = s.get("probe_every")
+                if probe and strikes >= PROBE_AFTER:
+                    # Blocked, not just busy: try once in a long while and stay out of the way.
+                    wait = parse_every(probe) * 60 * random.uniform(0.95, 1.05)
+                    _probing.add(name)
                 log(f"Fast lane '{name}': got HTTP {min(refused)}, waiting {wait / 60:.0f} minutes")
-                if strikes == 3:  # a single refusal is routine; say so once it keeps happening
+                if strikes == PROBE_AFTER:  # a single refusal is routine; say so once it keeps happening
                     notify(cfg, f"{name} is refusing the watcher",
-                           f"{name} answered HTTP {min(refused)} three times running, so it is checked "
-                           f"less often (up to every {BACKOFF_MAX // 60} minutes) until it answers again.",
+                           f"{name} answered HTTP {min(refused)} {PROBE_AFTER} times running, so it is "
+                           + (f"only tried every {probe} until it answers again; you'll be pinged then."
+                              if probe else
+                              f"checked less often (up to every {BACKOFF_MAX // 60} minutes) until it answers again."),
                            error=True)
             elif strikes and not errors:
                 log(f"Fast lane '{name}': back to normal speed")
                 strikes = 0
+                if name in _probing:
+                    _probing.discard(name)
+                    notify(cfg, f"{name} is answering the watcher again",
+                           f"{name} let the watcher in again, so it is checked every {s.get('every')} again.",
+                           highlight=name)
             if not errors:
                 _last_good[name] = time.time()
         except Exception:
@@ -1838,7 +1858,7 @@ def check_quiet(cfg, lanes):
     stuck) sends one error alert, and a note when it reads cleanly again."""
     limit = float(cfg.get("quiet_minutes", 20)) * 60
     for name, t in lanes.items():
-        if not t.is_alive():
+        if not t.is_alive() or name in _probing:
             continue
         since = time.time() - _last_good.get(name, time.time())
         if since >= limit and name not in _quiet:

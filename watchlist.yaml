@@ -236,9 +236,13 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
+      - 30th celebration figure collection
+      - 30th celebration ditto premium collection
     lane: true                    # a lane of its own, so it never waits for the other shops
     rotate_queries: true          # one of the queries below per pass, taking turns...
-    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every_pass:                   # ...plus these every pass: in-stock items come first, and new UPC listings
+      - 30th celebration
+      - 30th celebration ultra premium collection
     every: 90s
 
   - name: Big Bang Shop
@@ -373,9 +377,13 @@ searches:
       - 30th celebration binder
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
+      - 30th celebration figure collection
+      - 30th celebration ditto premium collection
     lane: true                    # a lane of its own, so it never waits for the other shops
     rotate_queries: true          # one of the queries below per pass, taking turns...
-    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every_pass:                   # ...plus these every pass: in-stock items come first, and new UPC listings
+      - 30th celebration
+      - 30th celebration ultra premium collection
     every: 90s
 
   - name: Mithril Vault
@@ -416,9 +424,13 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
+      - 30th celebration figure collection
+      - 30th celebration ditto premium collection
     lane: true                    # a lane of its own, so it never waits for the other shops
     rotate_queries: true          # one of the queries below per pass, taking turns...
-    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every_pass:                   # ...plus these every pass: in-stock items come first, and new UPC listings
+      - 30th celebration
+      - 30th celebration ultra premium collection
     every: 90s
 
   - name: Card Legends
@@ -433,9 +445,15 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
+      - 30th celebration figure collection
+      - 30th celebration ditto premium collection
+      - 30th celebration espeon
+      - 30th celebration umbreon
     lane: true                    # a lane of its own, so it never waits for the other shops
     rotate_queries: true          # one of the queries below per pass, taking turns...
-    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every_pass:                   # ...plus these every pass: in-stock items come first, and new UPC listings
+      - 30th celebration
+      - 30th celebration ultra premium collection
     every: 90s
 
   - name: Card Cache
@@ -452,10 +470,14 @@ searches:
       - 30th celebration premium collection
       - 30th celebration battle deck
       - 30th celebration figure
+      - 30th celebration figure collection
+      - 30th celebration ditto premium collection
     match: ["30th"]               # titles here don't say "Pokemon"
     lane: true                    # a lane of its own, so it never waits for the other shops
     rotate_queries: true          # one of the queries below per pass, taking turns...
-    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every_pass:                   # ...plus these every pass: in-stock items come first, and new UPC listings
+      - 30th celebration
+      - 30th celebration ultra premium collection
     every: 90s
 
   - name: Galaxy Boxx
@@ -470,8 +492,9 @@ searches:
     type: takealot                # Takealot's search API; "in stock" means you can add it to cart now
     query: [pokemon 30th celebration, pokemon tcg 30th, pokemon 30th booster bundle]
     rotate_queries: true          # one query per check, taking turns
-    every: 30s                    # its own fast lane while the watcher runs with --loop
-    jitter: [25, 40]              # ...a random 25-40 s apart; on HTTP 403/429 it waits 2 min, then 4, 8... up to 20
+    lane: true
+    every: 7m                     # gently: Cloudflare has blocked the watcher (403) since 2 Nov 16:07
+    probe_every: 2h               # after 3 refusals in a row, try only every 2h; pings you once it answers again
     track_listings: true          # Takealot hides listings from search while they can't be bought,
                                   # so every listing it has shown is also checked directly
     highlight: true               # loudest alerts: max ntfy priority, orange in Discord, TAKEALOT up front
