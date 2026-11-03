@@ -143,6 +143,24 @@ highlighted shops), `stock` (alerts at other shops) and `error` (a page the watc
 can't read, a shop refusing it), each `"@everyone"`, a role `"<@&ROLE_ID>"`, a person
 `"<@USER_ID>"` or `""` for no ping.
 
+`lane: true` gives any shop search a lane of its own at its `every` (say `90s`), with
+15% wobble, so no shop waits for the others; every shop is now set up this way and the
+main pass only does the daily items and the cinemas. Shopify shops use
+`rotate_queries: true` with `every_pass: 30th celebration`: one specific query per
+check, taking turns, plus the broad one each time (Shopify lists in-stock products
+first, so a restock is never more than one check away). `type: products` with
+`urls:` (each `{url, adapter}`) checks a fixed list of product pages directly, one
+cheap request each (the Wave 2 UPC and Figure Collection lanes); a shop there that
+refuses is skipped for 2 minutes, doubling to 20, while the others carry on.
+
+`loud:` tiers make alerts stand out by product: any alert whose title matches a
+tier's `match` gets its `label` up front (`🚨 UPC: Back in stock: ...`) and the
+`highlight` ping, or the tier's own `mention` (`""` for none). `rush:` (dates, hours,
+`factor`) shortens every lane's wait on release days. `quiet_minutes` (20) sends one
+error alert when a lane has gone that long without a clean read, and a line in
+watch.log says when it reads cleanly again. Every 10 minutes watch.log gets a
+`Lanes: N running` line.
+
 Anything without `every` uses `default_every` (2h unless you change it on the
 Settings page). Each shop can also have its own `match`, `exclude` and
 `min_price`, which decide which of its products count.

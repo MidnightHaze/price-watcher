@@ -32,6 +32,29 @@ summary:
   every: 1d
   only_between: 08:00-10:00
 
+# Loud alerts: any alert (new listing, pre-order, back in stock, price) whose title matches
+# one of these gets the label up front and the "highlight" ping (discord: mentions: highlight).
+# The first tier that matches wins. mention: "" posts it highlighted but without a ping.
+# Add products here; match is a regular expression, case doesn't matter.
+loud:
+  - label: UPC
+    match: 'ultra.?premium|\bupc\b'
+  - label: FIGURE COLLECTION
+    match: 'figure collection'
+  - label: Ditto / Premium Collection
+    match: 'ditto|premium collection'
+    mention: ""
+
+# Release-day mode: on these dates, between these hours, shops in their own lane wait only
+# `factor` times as long between checks (0.6: a 90 s shop is read about every 54 s).
+rush:
+  dates: [2026-11-06]          # 30th Celebration wave 2 official release (Friday)
+  between: 05:00-14:00
+  factor: 0.6
+
+# Gone-quiet alarm: an error alert when a shop's lane has had no clean read this long.
+quiet_minutes: 20
+
 delay_seconds: [3, 7]        # random pause between requests, to be polite
 alert_after_failures: 6     # tell me if a page can't be read this many times in a row
 
@@ -196,7 +219,10 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
-    every: 10m
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 3m
 
   - name: Geekstop
     shop: https://www.gstopza.co.za
@@ -210,7 +236,10 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
-    every: 10m
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 90s
 
   - name: Big Bang Shop
     shop: https://bigbangshop.co.za
@@ -224,16 +253,28 @@ searches:
       - 30th anniversary
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 3m
 
   - name: Level Up
     shop: https://levelupstore.co.za
     type: shopify-search
     query: [pokemon 30th, 30th celebration, 30th ultra premium collection, 30th premium collection]
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 3m
 
   - name: Vitika Imports
     shop: https://vitikaimports.co.za
     type: shopify-search
     query: [pokemon 30th, 30th celebrations, 30th ultra premium collection, 30th premium collection]
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 3m
 
   - name: Toy Kingdom
     shop: https://www.toykingdom.co.za
@@ -245,7 +286,8 @@ searches:
       - https://www.toykingdom.co.za/collections/pokemon?page=3
       - https://www.toykingdom.co.za/collections/pokemon?page=4
       - https://www.toykingdom.co.za/collections/pokemon?page=5
-    every: 30m
+    lane: true
+    every: 10m
 
   - name: Toys R Us
     shop: https://www.toysrus.co.za
@@ -256,37 +298,43 @@ searches:
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=3
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=4
       - https://www.toysrus.co.za/shop-by-department/trading-cards/pokemon?p=5
-    every: 30m
+    lane: true
+    every: 10m
 
   - name: EKD Online
     shop: https://ekdonline.com
     type: woocommerce
     query: 30th
-    every: 5m
+    lane: true
+    every: 3m
 
   - name: Geek Zone
     shop: https://www.geek-zone.co.za
     type: woocommerce
     query: 30th
-    every: 5m
+    lane: true
+    every: 60s
 
   - name: The Geek Home
     shop: https://www.geekhome.co.za
     type: woocommerce
-    query: [30th, celebration]
-    every: 30m
+    query: 30th
+    lane: true                    # its wave-2 pre-orders were up for under an hour on 2 Nov
+    every: 60s
 
   - name: Wizards Books and Games
     shop: https://wizardsworld.co.za
     type: woocommerce
     query: [30th, celebration]
-    every: 30m
+    lane: true
+    every: 3m
 
   - name: Poke Store
     shop: https://pokestore.co.za
     type: woocommerce
     query: 30th
-    every: 5m
+    lane: true
+    every: 60s
 
   - name: Rocket Grunt TCG
     shop: https://rocketgrunttcg.co.za
@@ -308,7 +356,10 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
-    every: 10m
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 3m
 
   - name: Weebforce
     shop: https://www.weebforce.co.za
@@ -322,7 +373,10 @@ searches:
       - 30th celebration binder
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
-    every: 5m
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 90s
 
   - name: Mithril Vault
     shop: https://mithrilvault.co.za
@@ -338,6 +392,7 @@ searches:
     link_pattern: /products/pokemon-30th-celebration-   # sealed English products, not singles
     adapter: html                 # stock is in the page data; skip the browser fallback
     match: ["30th"]               # titles here don't say "Pokemon"
+    lane: true                    # 7 search pages plus each product page, so not too often
     every: 5m
 
   - name: Multiverse
@@ -346,6 +401,8 @@ searches:
     listing: https://multi-verse.co.za/collections/30th-celebration
     link_pattern: /products/30th-celebration-   # sealed products only, not the singles
     match: ["30th"]
+    lane: true
+    every: 3m
 
   - name: Otaku Kulture
     shop: https://otakukulture.co.za
@@ -359,7 +416,10 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
-    every: 10m
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 90s
 
   - name: Card Legends
     shop: https://cardlegends.co.za
@@ -373,7 +433,10 @@ searches:
       - 30th celebration blister
       - 30th celebration ultra premium collection
       - 30th celebration premium collection
-    every: 10m
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 90s
 
   - name: Card Cache
     shop: https://cardcache.co.za
@@ -390,13 +453,17 @@ searches:
       - 30th celebration battle deck
       - 30th celebration figure
     match: ["30th"]               # titles here don't say "Pokemon"
-    every: 10m
+    lane: true                    # a lane of its own, so it never waits for the other shops
+    rotate_queries: true          # one of the queries below per pass, taking turns...
+    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
+    every: 90s
 
   - name: Galaxy Boxx
     shop: https://galaxyboxx.co.za
     type: woocommerce
     query: [30th, celebration]
-    every: 5m
+    lane: true
+    every: 60s
 
   - name: Takealot
     shop: https://www.takealot.com
@@ -515,6 +582,35 @@ searches:
 # Alerts: a high-priority message when sessions appear, or tickets go on sale, on a
 # group's alert_dates in the wanted language; a quiet note the first time the film
 # shows up at a cinema at all. "eiga" is the cinema's eiga.com path (eiga.com/theater/<path>/).
+  # --- Wave 2 (30th Celebration Ultra-Premium and Figure Collections), read per product:
+  # one cheap request each (Shopify .js, WooCommerce ?slug=). The shop searches above still
+  # catch new listings of these. A shop that refuses is skipped for a while, the rest carry on.
+  - name: Wave 2 UPC
+    shop: wave-2-upc
+    type: products
+    lane: true
+    every: 60s
+    urls:
+      - {url: "https://cardcache.co.za/products/30th-celebration-ultra-premium-collection-day-30c-704190", adapter: shopify}
+      - {url: "https://otakukulture.co.za/products/pokemon-30th-celebration-ultra-premium-collection", adapter: shopify}
+      - {url: "https://pokestore.co.za/product/pokemon-30th-celebration-ultra-premium-collection/", adapter: woocommerce}
+      - {url: "https://mithrilvault.co.za/products/pokemon-30th-celebration-ultra-premium-collection", adapter: html}
+      - {url: "https://cardcache.co.za/products/30th-celebration-ultra-premium-collection-night-30c-704191", adapter: shopify}
+
+  - name: Wave 2 Figure Collections
+    shop: wave-2-figures
+    type: products
+    lane: true
+    every: 2m
+    urls:
+      - {url: "https://cardcache.co.za/products/30th-celebration-figure-collection-mew-30c-704193", adapter: shopify}
+      - {url: "https://otakukulture.co.za/products/pokemon-30th-celebration-figure-collection", adapter: shopify}
+      - {url: "https://pokestore.co.za/product/pokemon-tcg-30th-celebration-figure-collection-mewmewtwo-random-artwork/", adapter: woocommerce}
+      - {url: "https://www.gstopza.co.za/products/pokemon-tcg-30th-celebration-figure-collection-mew-mewtwo", adapter: shopify}
+      - {url: "https://www.weebforce.co.za/products/pokemon-tcg-30th-celebration-figure-collection-mew-mewtwo", adapter: shopify}
+      - {url: "https://mithrilvault.co.za/products/pokemon-30th-celebration-figure-collection", adapter: html}
+      - {url: "https://cardcache.co.za/products/30th-celebration-figure-collection-mewtwo-30c-704194", adapter: shopify}
+
 cinemas:
   label: Doomsday
   movie: アベンジャーズ.*ドゥームズデイ|avengers.*doomsday   # regex on the film title

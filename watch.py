@@ -804,7 +804,43 @@ def search_checkers(s, pause):
     return found
 
 
+_host_cool = {}  # host -> (resume at, strikes) for product lists, so one refusing shop doesn't stall the rest
+
+
+def search_products(s, pause):
+    """Check a fixed list of product pages directly (urls: plain links, or {url, adapter}).
+    The cheapest read there is per product (Shopify .js, WooCommerce ?slug=), so it can run often.
+    A shop that answers 403/429/503 is skipped for 2 minutes, doubling to 20, while the rest carry on."""
+    found = {}
+    for i, entry in enumerate(as_list(s.get("urls"))):
+        url, adapter = (entry, s.get("adapter")) if isinstance(entry, str) else (entry["url"], entry.get("adapter", s.get("adapter")))
+        host = urlparse(url).netloc
+        if _host_cool.get(host, (0, 0))[0] > time.time():
+            continue
+        if i:
+            pause()
+        try:
+            _, res = check(url, adapter, s.get("exclude_sellers"))
+        except Exception as e:
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            if code in BACKOFF_CODES:
+                strikes = _host_cool.get(host, (0, 0))[1] + 1
+                wait = min(BACKOFF_FIRST * 2 ** (strikes - 1), BACKOFF_MAX)
+                _host_cool[host] = (time.time() + wait, strikes)
+                log(f"Products '{search_name(s)}': {host} answered HTTP {code}, skipping it for {wait // 60} minutes")
+            else:
+                log(f"FAIL  {url}  ({e})")
+            continue
+        if host in _host_cool:
+            _host_cool.pop(host)
+        if res.price is None and res.in_stock is None:
+            continue
+        found[url] = res
+    return found
+
+
 SEARCHERS = {
+    "products": search_products,
     "checkers": search_checkers,
     "amazon": search_amazon,
     "takealot": search_takealot,
@@ -973,11 +1009,30 @@ def print_compare(cfg, con):
 # Alerts
 # --------------------------------------------------------------------------
 
-def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=None, error=False):
-    """highlight: the shop name, for a shop with `highlight: true`. Its alerts get the
-    loudest ntfy priority, their own Discord colour and the shop name up front.
+def loud_tier(cfg, title):
+    """The first `loud:` tier whose match the title fits, e.g. {label: UPC, match: ultra.?premium}."""
+    for tier in cfg.get("loud") or []:
+        if tier and tier.get("match") and re.search(tier["match"], title or "", re.I):
+            return tier
+    return None
+
+
+def loud_highlight(cfg, title, highlight):
+    """(highlight, mention) for an alert: a loud tier's label and ping beat the shop's own."""
+    tier = loud_tier(cfg, title)
+    if tier:
+        return tier.get("label") or "WANTED", tier.get("mention")
+    return highlight, None
+
+
+def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=None, error=False,
+           mention=None):
+    """highlight: the shop name, for a shop with `highlight: true`, or a loud tier's label
+    (UPC, FIGURE COLLECTION...). Its alerts get the loudest ntfy priority, their own Discord
+    colour and the label up front.
     cart_url: a link that opens the chosen offer ready to buy, shown as "Buy this offer".
     error: a problem with the watcher itself (a page it can't read, a shop refusing it).
+    mention: who to ping, instead of the usual one for this kind of alert.
     Who Discord pings for each kind is set under discord: mentions: in watchlist.yaml."""
     if highlight:
         title = f"🚨 {highlight.upper()}: {title}"
@@ -1011,7 +1066,8 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=No
         discord = cfg.get("discord") or {}
         mentions = discord.get("mentions") or {}
         kind = "error" if error else "highlight" if highlight else "stock" if urgent else None
-        mention = mentions.get(kind) or (discord.get("highlight_mention") if kind == "highlight" else None)
+        if mention is None:
+            mention = mentions.get(kind) or (discord.get("highlight_mention") if kind == "highlight" else None)
         if highlight or mention:
             # Plain text shows in the phone notification; a mention makes it ping.
             payload["content"] = f"{mention + ' ' if mention else ''}{title}"[:2000]
@@ -1167,9 +1223,10 @@ def save(con, cfg, item, url, shop, res, prev, quiet=False):
         log(f"{shop:22} {shown:>12}  {stock:8} {res.note:9} {res.title or url}  [{res.source}]")
 
     for title, body, urgent in decide_alerts(item, res, prev):
-        log(f"ALERT {title}")
-        notify(cfg, title, body, url, urgent, highlight=item.get("highlight"),
-               cart_url=res.cart_url if res.in_stock else None)
+        highlight, mention = loud_highlight(cfg, res.title or item.get("name"), item.get("highlight"))
+        log(f"ALERT {title}" + (f" [{highlight}]" if highlight else ""))
+        notify(cfg, title, body, url, urgent, highlight=highlight,
+               cart_url=res.cart_url if res.in_stock else None, mention=mention)
 
     lowest = res.price
     if prev and prev["lowest"] is not None:
@@ -1242,10 +1299,11 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
                     stock = ("pre-order open" if res.note == "pre-order" else "in stock") \
                         if res.in_stock else "not in stock yet"
                     title = f"New listing at {name}"
-                    log(f"ALERT {title}: {res.title}")
+                    hl, mention = loud_highlight(cfg, res.title, highlight)
+                    log(f"ALERT {title}: {res.title}" + (f" [{hl}]" if hl else ""))
                     notify(cfg, title, f"{res.title} ({money(res.price)}, {stock})",
-                           url, urgent=bool(res.in_stock), highlight=highlight,
-                           cart_url=res.cart_url if res.in_stock else None)
+                           url, urgent=bool(res.in_stock), highlight=hl,
+                           cart_url=res.cart_url if res.in_stock else None, mention=mention)
             prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
             save(con, cfg, search_item(s, name, url, res.title), url, name, res, prev, quiet)
 
@@ -1637,10 +1695,32 @@ def crash(where):
 
 
 def is_fast(s):
+    """Whether a shop search runs in a lane of its own: `lane: true`, or an `every` under a minute."""
+    if s.get("lane"):
+        return True
     try:
         return (parse_every(s.get("every")) or 99) < 1
     except ValueError:
         return False
+
+
+def rush_factor(cfg, now):
+    """Release-day mode: inside rush: between, on one of rush: dates, lanes wait only
+    `factor` times as long (e.g. 0.6). Outside it, 1."""
+    rush = cfg.get("rush") or {}
+    dates = {str(d) for d in as_list(rush.get("dates"))}
+    if dates and now.date().isoformat() not in dates:
+        return 1
+    try:
+        if not rush or not in_window(rush.get("between"), now):
+            return 1
+    except ValueError:
+        return 1
+    return float(rush.get("factor", 1))
+
+
+_last_good = {}   # lane name -> time of its last clean pass, for the gone-quiet alarm
+_quiet = set()    # lanes already reported as quiet, so it's one message per quiet spell
 
 
 def search_name(s):
@@ -1653,6 +1733,7 @@ def fast_lane(name, stop):
     con = db()
     con.row_factory = sqlite3.Row
     turn, strikes = 0, 0
+    _last_good[name] = time.time()
     log(f"Fast lane '{name}' started")
     while not stop.is_set():
         wait = 30
@@ -1660,18 +1741,24 @@ def fast_lane(name, stop):
             cfg = load_config()
             s = next((x for x in cfg.get("searches") or [] if x and search_name(x) == name), None)
             if not s or s.get("paused") or not is_fast(s):
-                log(f"Fast lane '{name}' stopped (no longer set to every few seconds)")
+                log(f"Fast lane '{name}' stopped (no longer set to a lane of its own)")
                 break
             jitter = s.get("jitter")
-            wait = random.uniform(*jitter) if jitter else parse_every(s["every"]) * 60
+            # Without a jitter, wobble 15% around `every` so the shops don't see a clock.
+            wait = random.uniform(*jitter) if jitter else \
+                parse_every(s.get("every") or cfg.get("default_every") or DEFAULT_EVERY) * 60 * random.uniform(0.85, 1.15)
             now = datetime.now()
+            wait *= rush_factor(cfg, now)
             if not in_window(s.get("only_between") or cfg.get("only_between"), now):
+                _last_good[name] = time.time()
                 stop.wait(60)
                 continue
             if s.get("rotate_queries"):
-                # One query per pass, taking turns: the same reach for a third of the requests.
+                # One query per pass, taking turns: the same reach for a fraction of the requests.
+                # every_pass queries are read on every pass on top (a broad one puts whatever
+                # is in stock first, so a restock is never more than one pass away).
                 queries = as_list(s.get("query"))
-                s = {**s, "query": queries[turn % len(queries)]}
+                s = {**s, "query": as_list(s.get("every_pass")) + [queries[turn % len(queries)]]}
                 turn += 1
             errors = run_searches(cfg, [s], con, lambda: time.sleep(random.uniform(1, 3)),
                                   now, quiet=True)
@@ -1689,6 +1776,8 @@ def fast_lane(name, stop):
             elif strikes and not errors:
                 log(f"Fast lane '{name}': back to normal speed")
                 strikes = 0
+            if not errors:
+                _last_good[name] = time.time()
         except Exception:
             crash(f"fast lane '{name}'")
         stop.wait(wait)
@@ -1710,14 +1799,24 @@ def loop():
         run_lock = take_lock(RUN_LOCK)
     log(f"Watcher started (pid {os.getpid()}); stop it with: python watch.py --stop")
     stop, lanes = threading.Event(), {}
+    last_heartbeat = 0
     while not STOP_FILE.exists():
         try:
-            for s in load_config().get("searches") or []:
+            cfg = load_config()
+            for s in cfg.get("searches") or []:
                 if s and not s.get("paused") and is_fast(s):
                     name = search_name(s)
                     if name not in lanes or not lanes[name].is_alive():
                         lanes[name] = threading.Thread(target=fast_lane, args=(name, stop), daemon=True)
                         lanes[name].start()
+            check_quiet(cfg, lanes)
+            if time.time() - last_heartbeat >= 10 * 60:
+                last_heartbeat = time.time()
+                alive = [n for n, t in lanes.items() if t.is_alive()]
+                oldest = max(alive, key=lambda n: time.time() - _last_good.get(n, time.time()), default=None)
+                log(f"Lanes: {len(alive)} running" + (
+                    f"; longest since a clean pass: {oldest} {(time.time() - _last_good[oldest]) / 60:.0f} min"
+                    if oldest else ""))
             run(skip_fast=True)
         except Exception:
             crash("watcher loop")
@@ -1732,6 +1831,25 @@ def loop():
     STOPPED_FILE.touch()
     log("Watcher stopped")
     return 0
+
+
+def check_quiet(cfg, lanes):
+    """Gone-quiet alarm: a lane with no clean pass for quiet_minutes (blocked, broken or
+    stuck) sends one error alert, and a note when it reads cleanly again."""
+    limit = float(cfg.get("quiet_minutes", 20)) * 60
+    for name, t in lanes.items():
+        if not t.is_alive():
+            continue
+        since = time.time() - _last_good.get(name, time.time())
+        if since >= limit and name not in _quiet:
+            _quiet.add(name)
+            log(f"QUIET '{name}': no clean read for {since / 60:.0f} minutes")
+            notify(cfg, f"{name} has gone quiet",
+                   f"The watcher hasn't had a clean read of {name} for {since / 60:.0f} minutes "
+                   f"(refused, failing or stuck). Stock changes there could be missed.", error=True)
+        elif since < limit and name in _quiet:
+            _quiet.discard(name)
+            log(f"'{name}' is reading cleanly again")
 
 
 def keepalive():
