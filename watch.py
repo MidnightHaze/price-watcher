@@ -1301,7 +1301,7 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
                     title = f"New listing at {name}"
                     hl, mention = loud_highlight(cfg, res.title, highlight)
                     log(f"ALERT {title}: {res.title}" + (f" [{hl}]" if hl else ""))
-                    notify(cfg, title, f"{res.title} ({money(res.price)}, {stock})",
+                    notify(cfg, title, f"{res.title} ({money(res.price, currency_for(url))}, {stock})",
                            url, urgent=bool(res.in_stock), highlight=hl,
                            cart_url=res.cart_url if res.in_stock else None, mention=mention)
             prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
@@ -2009,7 +2009,7 @@ def main():
                 print(f"{s.get('name')}: {len(found)} matches")
                 for url, res in found.items():
                     stock = {True: "in stock", False: "out", None: "?"}[res.in_stock]
-                    print(f"  {money(res.price):>12}  {stock:8} {res.note:9} {res.title}\n      {url}")
+                    print(f"  {money(res.price, currency_for(url)):>12}  {stock:8} {res.note:9} {res.title}\n      {url}")
     elif a.compare:
         cfg = load_config()
         con = db()

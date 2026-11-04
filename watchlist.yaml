@@ -63,6 +63,10 @@ alert_after_failures: 6     # tell me if a page can't be read this many times in
 # a listing only they sell counts as not in stock. Override per item or search with exclude_sellers: [].
 exclude_sellers: [Megatek, Great Games ZA]
 
+# Shops whose prices aren't in rand (watch.py knows Target, Amazon US, GameStop, Pokémon Center).
+shops:
+  gamersguildusa.com: {adapter: shopify, currency: USD}   # Gamers Guild AZ, Shopify
+
 # Per item:
 #   url:             product page (required)
 #   name:            short label for alerts (optional; page title is used otherwise)
@@ -244,6 +248,17 @@ searches:
       - 30th celebration
       - 30th celebration ultra premium collection
     every: 90s
+
+  - name: Gamers Guild AZ
+    shop: https://gamersguildusa.com
+    type: listing                 # US shop (USD). Its Shopify search hides most 30th items, and the full
+    link_pattern: /products/      # catalogue is 59 JSON pages, but the "Pokemon TCG | 30th" tag page lists them all
+    listing:
+      - https://gamersguildusa.com/collections/all/pokemon-tcg-30th
+    adapter: shopify              # then each product's .js (price, available)
+    min_price: 10                 # USD: the Figure Collections are $29.99, Mini Tins $21.88
+    lane: true
+    every: 5m
 
   - name: Big Bang Shop
     shop: https://bigbangshop.co.za
