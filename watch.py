@@ -1856,10 +1856,12 @@ def loop():
 def check_quiet(cfg, lanes):
     """Gone-quiet alarm: a lane with no clean pass for quiet_minutes (blocked, broken or
     stuck) sends one error alert, and a note when it reads cleanly again."""
-    limit = float(cfg.get("quiet_minutes", 20)) * 60
+    own = {search_name(s): s.get("quiet_minutes") for s in cfg.get("searches") or [] if s}
     for name, t in lanes.items():
         if not t.is_alive() or name in _probing:
             continue
+        # A shop can set its own quiet_minutes (Amazon US refuses for long stretches as a matter of course).
+        limit = float(own.get(name) or cfg.get("quiet_minutes", 20)) * 60
         since = time.time() - _last_good.get(name, time.time())
         if since >= limit and name not in _quiet:
             _quiet.add(name)

@@ -542,6 +542,7 @@ searches:
   - name: Amazon US
     shop: https://www.amazon.com
     type: amazon
+    quiet_minutes: 120            # it answers 503 for stretches every day; only say so if it lasts 2 h
     only_sellers: [Amazon.com]    # resellers always have it at a mark-up; alert when Amazon itself sells
     match: []                     # a hand-picked list: no title filter, and prices are in USD
     min_price: 0
@@ -634,6 +635,8 @@ searches:
       - {url: "https://pokestore.co.za/product/pokemon-30th-celebration-ultra-premium-collection/", adapter: woocommerce}
       - {url: "https://mithrilvault.co.za/products/pokemon-30th-celebration-ultra-premium-collection", adapter: html}
       - {url: "https://cardcache.co.za/products/30th-celebration-ultra-premium-collection-night-30c-704191", adapter: shopify}
+      - {url: "https://sealed.aniware.co.za/products/pokemon-tcg-30th-celebration-ultra-premium-collection-day-espeon", adapter: shopify}     # listed 4 Nov, R5,000
+      - {url: "https://sealed.aniware.co.za/products/pokemon-tcg-30th-celebration-ultra-premium-collection-night-umbreon", adapter: shopify}
 
   - name: Wave 2 Figure Collections
     shop: wave-2-figures
