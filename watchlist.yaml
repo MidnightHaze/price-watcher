@@ -250,6 +250,7 @@ searches:
     every: 90s
 
   - name: Gamers Guild AZ
+    paused: true                  # US lanes dropped 2026-11-06 (noise)
     shop: https://gamersguildusa.com
     type: listing                 # US shop (USD). Its Shopify search hides most 30th items, and the full
     link_pattern: /products/      # catalogue is 59 JSON pages, but the "Pokemon TCG | 30th" tag page lists them all
@@ -540,6 +541,7 @@ searches:
     highlight: true
 
   - name: Amazon US
+    paused: true                  # US lanes dropped 2026-11-06 (noise)
     shop: https://www.amazon.com
     type: amazon
     quiet_minutes: 120            # it answers 503 for stretches every day; only say so if it lasts 2 h
@@ -576,6 +578,7 @@ searches:
     highlight: true
 
   - name: Target
+    paused: true                  # US lanes dropped 2026-11-06 (noise)
     shop: https://www.target.com
     type: target                  # Target's product API, 20 items per request; stock = ship to home
     match: []                     # a hand-picked list: no title filter, and prices are in USD
