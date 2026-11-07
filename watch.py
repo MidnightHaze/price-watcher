@@ -1026,8 +1026,11 @@ def loud_highlight(cfg, title, highlight):
 
 
 def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=None, error=False,
-           mention=None):
-    """highlight: the shop name, for a shop with `highlight: true`, or a loud tier's label
+           mention=None, ring=False):
+    """ring: something you can buy right now at a South African shop. It goes to ntfy at
+    urgent priority (5), so the ntfy app can alarm; with ntfy: only_ring: true, ntfy gets
+    nothing else.
+    highlight: the shop name, for a shop with `highlight: true`, or a loud tier's label
     (UPC, FIGURE COLLECTION...). Its alerts get the loudest ntfy priority, their own Discord
     colour and the label up front.
     cart_url: a link that opens the chosen offer ready to buy, shown as "Buy this offer".
@@ -1037,15 +1040,15 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=No
     if highlight:
         title = f"🚨 {highlight.upper()}: {title}"
     ntfy = cfg.get("ntfy") or {}
-    if ntfy.get("topic") and "CHANGE-ME" not in ntfy["topic"]:
+    if ntfy.get("topic") and "CHANGE-ME" not in ntfy["topic"] and (ring or not ntfy.get("only_ring")):
         headers = {"Title": title.encode("utf-8"),
                    "Tags": "rotating_light,shopping_cart" if highlight else "shopping_cart"}
         if url:
             headers["Click"] = url
         if cart_url:
             headers["Actions"] = f"view, Buy this offer, {cart_url}"
-        if highlight:
-            headers["Priority"] = "max"
+        if ring or highlight:
+            headers["Priority"] = "5"  # urgent/max
         elif urgent:
             headers["Priority"] = "high"
         server = ntfy.get("server", "https://ntfy.sh").rstrip("/")
@@ -1226,7 +1229,8 @@ def save(con, cfg, item, url, shop, res, prev, quiet=False):
         highlight, mention = loud_highlight(cfg, res.title or item.get("name"), item.get("highlight"))
         log(f"ALERT {title}" + (f" [{highlight}]" if highlight else ""))
         notify(cfg, title, body, url, urgent, highlight=highlight,
-               cart_url=res.cart_url if res.in_stock else None, mention=mention)
+               cart_url=res.cart_url if res.in_stock else None, mention=mention,
+               ring=bool(urgent and res.in_stock and cur == "ZAR"))
 
     lowest = res.price
     if prev and prev["lowest"] is not None:
@@ -1303,7 +1307,8 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
                     log(f"ALERT {title}: {res.title}" + (f" [{hl}]" if hl else ""))
                     notify(cfg, title, f"{res.title} ({money(res.price, currency_for(url))}, {stock})",
                            url, urgent=bool(res.in_stock), highlight=hl,
-                           cart_url=res.cart_url if res.in_stock else None, mention=mention)
+                           cart_url=res.cart_url if res.in_stock else None, mention=mention,
+                           ring=bool(res.in_stock) and currency_for(url) == "ZAR")
             prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
             save(con, cfg, search_item(s, name, url, res.title), url, name, res, prev, quiet)
 

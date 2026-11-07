@@ -5,7 +5,10 @@ ntfy:
   # Your topic name is private: anyone who knows it can read your alerts.
   # Put it in secrets.yaml (git-ignored), not here. See secrets.example.yaml.
   # The Settings page in the GUI saves it there for you.
-  {}
+  # only_ring: ntfy gets only "buy it now" alerts from South African shops, at urgent
+  # priority (5); everything else stays on Discord. In the ntfy app, set this topic's
+  # urgent notifications to an alarm sound so it rings.
+  only_ring: true
 
 # Who each kind of Discord message pings. Use "@everyone", "@here", a role as "<@&ROLE_ID>"
 # or a person as "<@USER_ID>" (Discord: Settings > Advanced > Developer Mode, then right-click
