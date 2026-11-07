@@ -472,6 +472,21 @@ searches:
       - 30th celebration ultra premium collection
     every: 90s
 
+  - name: Jix Hobbies               # Pretoria hobby shop (Menlyn), Shopify; added 7 Nov, no 30th listed yet
+    shop: https://jixhobbies.co.za
+    type: shopify-search
+    query:
+      - pokemon 30th celebration
+      - pokemon 30th
+      - 30th celebration elite trainer box
+      - 30th celebration tin
+      - 30th celebration collection
+      - 30th celebration booster
+    lane: true
+    rotate_queries: true
+    every_pass: [pokemon 30th celebration]
+    every: 3m
+
   - name: Card Cache
     shop: https://cardcache.co.za
     type: shopify-search          # its collection JSON answers 429 since 27 Oct; 10 results per query
@@ -509,7 +524,7 @@ searches:
     query: [pokemon 30th celebration, pokemon tcg 30th, pokemon 30th booster bundle]
     rotate_queries: true          # one query per check, taking turns
     lane: true
-    every: 7m                     # gently: Cloudflare has blocked the watcher (403) since 2 Nov 16:07
+    every: 3m                     # 7 Nov: back from 7m (Cloudflare 403'd us 2-5 Nov; reads clean since 5 Nov 18:51)
     probe_every: 2h               # after 3 refusals in a row, try only every 2h; pings you once it answers again
     track_listings: true          # Takealot hides listings from search while they can't be bought,
                                   # so every listing it has shown is also checked directly
