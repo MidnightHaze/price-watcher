@@ -526,6 +526,7 @@ searches:
     type: takealot                # Takealot's search API; "in stock" means you can add it to cart now
     query: [pokemon 30th celebration, pokemon tcg 30th, pokemon 30th booster bundle]
     rotate_queries: true          # one query per check, taking turns
+    every_pass: [pokemon 30th celebration]   # 7 Nov: the broad one on every check too (Mew & Mewtwo missed 6 Nov 16:46)
     lane: true
     every: 3m                     # 7 Nov: back from 7m (Cloudflare 403'd us 2-5 Nov; reads clean since 5 Nov 18:51)
     probe_every: 2h               # after 3 refusals in a row, try only every 2h; pings you once it answers again
