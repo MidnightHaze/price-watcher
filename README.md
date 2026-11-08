@@ -191,6 +191,31 @@ The jobs run in their own thread under `--loop`; `python watch.py --sitemap take
 runs one now and lists what matched. The Takealot scan reads 103 files (about 93 MB)
 in about 6 minutes.
 
+`changes_every: 5m` (with `changes_files: 2`) adds a light check between scans for
+WordPress shops (Yoast sitemaps, e.g. EKD): Yoast lists products oldest edit first, with
+each one's last edit time, so a product that was just edited moves into the last file
+with a new `<lastmod>`. Only the newest files are read, and a 30th page that changed or
+appeared sends **EKD changed ... - check now** (loud label where it fits). It works even
+while the shop bot-checks its product pages. The first run reads every file and only
+records what's there.
+
+### Amazon: new listings
+
+Amazon's search is behind a bot check, so an Amazon search watches a fixed `asins`
+list. `discover_every: 10m` adds a weak safety net: one watched product page is read
+each time (taking turns) and the products it links are looked at; a new one whose name
+fits `search_defaults` is alerted as a new listing and checked every
+`discover_track_every`. A page links only a handful of products, so send any new listing
+you spot to the `asins` list.
+
+### Shops that bot-check the watcher
+
+An item whose page comes back as a bot check ("Checking your browser...") isn't counted
+as a failure: every item at that shop waits 10 minutes, then 20, 40, up to 60, and is
+read normally once the shop answers again. A WooCommerce page that already says whether
+it's in stock isn't re-read in a headless browser just because it shows no price (EKD
+shows R 0.00 before launch, and its host bot-checks headless browsers).
+
 Anything without `every` uses `default_every` (2h unless you change it on the
 Settings page). Each shop can also have its own `match`, `exclude` and
 `min_price`, which decide which of its products count.

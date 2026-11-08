@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import requests
 import yaml
@@ -258,6 +258,18 @@ def parse_html(page):
             m = re.search(r"\bR\s?(\d[\d ,]*(?:\.\d\d)?)", body)
             res.price = to_price(m.group(1)) if m else None
         res.source = "embedded-json"
+    if res.in_stock is None:
+        # WooCommerce: <p class="stock out-of-stock"> under the product, or its own buy button
+        # (single_add_to_cart_button, which reads "Pre-Order Now!" at some shops). Related
+        # products further down use other classes, so they don't count.
+        woo = re.search(r'<p class="stock ([a-z-]+)', page)
+        button = re.search(r'<button[^>]*\bsingle_add_to_cart_button\b[^>]*>\s*([^<]*)', page)
+        if woo:
+            res.in_stock = woo.group(1) in ("in-stock", "available-on-backorder")
+        elif button:
+            res.in_stock = True
+        if res.in_stock and button and re.search(r"pre-?order", button.group(1), re.I):
+            res.note = "pre-order"
     if res.in_stock is None:
         m = re.search(r'\\?"availability_status\\?"\s*:\s*\\?"([A-Z_]+)', page)
         if m:
@@ -537,13 +549,25 @@ def check(url, force_adapter=None, exclude_sellers=None):
         res = fetch_amazon(url, exclude_sellers)
     else:
         res = ADAPTERS[force_adapter or adapter](url)
-    # If nothing useful came back, try a real browser if Playwright is installed.
-    if res.price is None and adapter not in ("browser", "amazon", "takealot") and not force_adapter:
+    if is_challenge(res.title):
+        raise Refused(f"{shop} answered with a bot check")
+    # If nothing useful came back, try a real browser if Playwright is installed. Not when a
+    # WooCommerce page already said whether it's in stock (EKD shows R 0.00 until a product
+    # launches, and its host bot-checks headless browsers).
+    if res.price is None and adapter not in ("browser", "amazon", "takealot") and not force_adapter \
+            and not (adapter == "woocommerce" and res.in_stock is not None):
         try:
-            res = fetch_rendered(url)
+            rendered = fetch_rendered(url)
+            if not is_challenge(rendered.title):
+                res = rendered
         except ImportError:
             pass
     return shop, res
+
+
+def is_challenge(title):
+    return bool(title) and re.search(r"checking your browser|just a moment|attention required|robot check",
+                                     title, re.I) is not None
 
 
 # --------------------------------------------------------------------------
@@ -758,6 +782,59 @@ def search_amazon(s, pause):
     return found
 
 
+_amazon_page_turn = {}  # which watched product page each Amazon search reads next for discovery
+
+
+def amazon_discover(s, con, name, pause):
+    """Amazon's search is behind a bot check, but its product pages load and link related
+    products. Every `discover_every`, read one watched product page (taking turns) and look
+    at the products it links: any new one whose name fits (search_defaults) is read once,
+    alerted as a new listing, and tracked like an item. The first time only records them.
+    Weak on its own: a page links only a handful of products."""
+    key = "amazon-discover:" + name
+    if not s.get("discover_every") or not is_due(con, key, {"every": s["discover_every"]}, {}, datetime.now()):
+        return {}
+    mark_run(con, key, datetime.now())
+    asins = as_list(s.get("asins"))
+    if not asins:
+        return {}
+    first = con.execute("SELECT 1 FROM seen WHERE url=?", (key,)).fetchone() is None
+    turn = _amazon_page_turn.get(name, random.randrange(len(asins)))
+    _amazon_page_turn[name] = turn + 1
+    host = urlparse(s["shop"]).netloc
+    pause()
+    page = get(f"https://{host}/dp/{asins[turn % len(asins)]}").text
+    if "validateCaptcha" in page or "api-services-support@amazon.com" in page:
+        raise Refused(f"Amazon answered with a robot check for a product page")
+    known = set(asins)
+    for (u,) in con.execute("SELECT url FROM seen WHERE search=? UNION SELECT url FROM tracked", (name,)):
+        known.update(re.findall(r"/dp/([A-Z0-9]{10})", u))
+    found = {}
+    links = dict((a, slug) for slug, a in re.findall(r'href="/([^"/?#]+)/dp/([A-Z0-9]{10})', page))
+    for asin, slug in links.items():
+        words = unquote(slug).replace("-", " ")
+        url = f"https://{host}/dp/{asin}"
+        if asin in known or not matches(s, words, url):
+            continue
+        pause()
+        res = fetch_amazon(url, s.get("exclude_sellers"), s.get("only_sellers"))
+        res.title = res.title or words
+        if not keep(s, url, res):
+            continue
+        con.execute("INSERT OR IGNORE INTO tracked (url, name, every, found_by, added) VALUES (?,?,?,?,?)",
+                    (url, f"{res.title} ({name})", s.get("discover_track_every", "5m"), name,
+                     datetime.now().isoformat(timespec="seconds")))
+        res.seed = first
+        found[url] = res
+    if first:
+        con.execute("INSERT OR IGNORE INTO seen (url, search, first_seen) VALUES (?,?,?)",
+                    (key, name, datetime.now().isoformat(timespec="seconds")))
+    con.commit()
+    log(f"Amazon discovery '{name}': {len(links)} linked products on {asins[turn % len(asins)]}, "
+        f"{len(found)} new" + (" (first run, no alerts)" if first and found else ""))
+    return found
+
+
 CHECKERS = "https://www.checkers.co.za"
 
 
@@ -887,6 +964,9 @@ def db():
         );
         CREATE TABLE IF NOT EXISTS tracked (
             url TEXT PRIMARY KEY, name TEXT, every TEXT, found_by TEXT, added TEXT
+        );
+        CREATE TABLE IF NOT EXISTS sitemap_lastmod (
+            url TEXT PRIMARY KEY, job TEXT, lastmod TEXT
         );
         CREATE TABLE IF NOT EXISTS showtimes (
             cinema TEXT, title TEXT, date TEXT, time TEXT, formats TEXT, lang TEXT,
@@ -1279,6 +1359,8 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
         pause()
         try:
             found = search_shop(s, pause)
+            if s["type"] == "amazon":
+                found.update(amazon_discover(s, con, name, pause))
         except Exception as e:
             errors.append(e)
             if not quiet:  # the fast lane has its own back-off
@@ -1304,7 +1386,7 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
             if not known:
                 con.execute("INSERT INTO seen (url, search, first_seen, title) VALUES (?,?,?,?)",
                             (url, name, datetime.now().isoformat(timespec="seconds"), res.title))
-                if not first_scan and s.get("alert_new", True):
+                if not first_scan and s.get("alert_new", True) and not getattr(res, "seed", False):
                     stock = ("pre-order open" if res.note == "pre-order" else "in stock") \
                         if res.in_stock else "not in stock yet"
                     title = f"New listing at {name}"
@@ -1544,16 +1626,79 @@ def run_sitemap(cfg, job, con):
     return {"files": files, "links": total, "candidates": candidates, "added": added, "stopped": stopped}
 
 
+def sitemap_changes(cfg, job, con):
+    """Between full scans, read only the newest `changes_files` files (default 2) of a WordPress
+    (Yoast) sitemap. Yoast lists products oldest edit first and gives each its last edit time,
+    so a product that was just edited (price set, stock added) moves into the last file with a
+    new <lastmod>. That's an early warning even while the product pages bot-check us.
+    The first run reads every file and only records what's there."""
+    name = job["name"]
+    shop = job.get("shop_name") or re.sub(r"\s*sitemap$", "", name, flags=re.I)
+    defaults = {**(cfg.get("search_defaults") or {}), **job}
+    pattern = re.compile(job.get("url_match") or SITEMAP_MATCH, re.I)
+    include = re.compile(job.get("include") or ".", re.I)
+    delay = float(job.get("delay", 3))
+    have = dict(con.execute("SELECT url, lastmod FROM sitemap_lastmod WHERE job=?", (name,)).fetchall())
+    index = sitemap_file(job["index"])
+    is_index = b"<sitemapindex" in index[:3000]
+    children = [loc for loc, _ in sitemap_entries(index) if include.search(loc)] if is_index else []
+    files = children if not have else children[-int(job.get("changes_files", 2)):]
+    changed = []
+    for loc in files or [job["index"]]:
+        if is_index:
+            time.sleep(delay)
+        for url, lastmod in sitemap_entries(sitemap_file(loc) if is_index else index):
+            if not pattern.search(url) or have.get(url) == lastmod:
+                continue
+            con.execute("INSERT INTO sitemap_lastmod (url, job, lastmod) VALUES (?,?,?) "
+                        "ON CONFLICT(url) DO UPDATE SET lastmod=excluded.lastmod", (url, name, lastmod))
+            if have:
+                changed.append((url, lastmod, have.get(url)))
+    con.commit()
+    if not have:
+        n = con.execute("SELECT COUNT(*) FROM sitemap_lastmod WHERE job=?", (name,)).fetchone()[0]
+        log(f"Sitemap changes '{name}': watching {n} pages' last-edit times (first run, no alerts)")
+    watched = watched_keys(cfg, con, name)
+    for url, lastmod, old in changed:
+        words = urlparse(url).path.strip("/").split("/")[-1].replace("-", " ")
+        if not matches(defaults, None, url):
+            continue
+        if old is None and listing_key(url) not in watched:
+            every = job.get("loud_every", job.get("every", "10m")) if loud_tier(cfg, words) else job.get("every", "10m")
+            con.execute("INSERT OR IGNORE INTO tracked (url, name, every, found_by, added) VALUES (?,?,?,?,?)",
+                        (url, f"{words} ({name})", every, name, datetime.now().isoformat(timespec="seconds")))
+            con.commit()
+        hl, mention = loud_highlight(cfg, words, shop)
+        what = "added" if old is None else "changed"
+        log(f"ALERT {shop} {what} {words} [{hl}] (sitemap last edit {old} -> {lastmod})")
+        notify(cfg, f"{shop} {what} {words} - check now",
+               f"{shop} {'added' if old is None else 'edited'} this product page at {lastmod} "
+               f"(its sitemap says so). A price or stock change may have just gone live.",
+               url, urgent=True, highlight=hl, mention=mention)
+    return changed
+
+
 def sitemap_lane(stop):
-    """Runs each `sitemaps:` job when it's due, in a thread of its own (a scan takes minutes)."""
+    """Runs each `sitemaps:` job when it's due, in a thread of its own (a scan takes minutes),
+    and the light `changes_every` check in between."""
     con = db()
     con.row_factory = sqlite3.Row
     while not stop.is_set():
         try:
             cfg = load_config()
             for job in cfg.get("sitemaps") or []:
-                if job and job.get("name") and not job.get("paused") and sitemap_due(con, job, datetime.now()):
+                if not (job and job.get("name")) or job.get("paused"):
+                    continue
+                now = datetime.now()
+                if sitemap_due(con, job, now):
                     run_sitemap(cfg, job, con)
+                key = "sitemap-changes:" + job["name"]
+                if job.get("changes_every") and is_due(con, key, {"every": job["changes_every"]}, {}, now):
+                    mark_run(con, key, now)
+                    try:
+                        sitemap_changes(cfg, job, con)
+                    except Exception as e:
+                        log(f"Sitemap changes '{job['name']}': {e}")
         except Exception:
             crash("sitemap lane")
         stop.wait(60)
@@ -1789,6 +1934,9 @@ def mark_run(con, key, now):
     con.commit()
 
 
+_item_cool = {}  # host -> (resume at, strikes) after a bot check on one of its items: 10 min, doubling to 60
+
+
 def run(force=False, skip_fast=False):
     """One pass. Without force, only items and shops whose time has come are checked.
     skip_fast: leave out shops on the fast lane (the loop runs those on their own)."""
@@ -1825,15 +1973,27 @@ def run(force=False, skip_fast=False):
 
     for item in items:
         url = item["url"].strip()
+        host = urlparse(url).netloc
+        if _item_cool.get(host, (0, 0))[0] > time.time():
+            continue  # this shop bot-checked us; its items wait together
         mark_run(con, "item:" + url, now)
         pause()
         prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
         try:
             shop, res = check(url, item.get("adapter"),
                               item.get("exclude_sellers", cfg.get("exclude_sellers")))
+        except Refused as e:
+            strikes = _item_cool.get(host, (0, 0))[1] + 1
+            wait = min(10 * 60 * 2 ** (strikes - 1), 60 * 60)
+            _item_cool[host] = (time.time() + wait, strikes)
+            log(f"{host} answered with a bot check ({e}); leaving its items alone for {wait // 60} minutes")
+            continue
         except Exception as e:
             save_failure(con, cfg, item.get("name"), url, e, prev)
             continue
+        if host in _item_cool:
+            _item_cool.pop(host)
+            log(f"{host} is reading cleanly again")
         save(con, cfg, item, url, shop, res, prev)
 
     run_searches(cfg, searches, con, pause, now)

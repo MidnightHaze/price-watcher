@@ -588,6 +588,8 @@ searches:
       - B0H7815T4Y                # Ditto Premium Collection
       - B0H784PD4X                # Ultra-Premium Collection
     per_pass: 4                   # 4 ASINs per check, taking turns: each is read every ~4 min
+    discover_every: 10m           # read one watched product page's related products for new 30th listings
+    discover_track_every: 5m      # (search is bot-checked); new ones are alerted and checked this often
     every: 30s                    # (all 16 every minute got HTTP 503 most of the time)
     jitter: [45, 75]              # 45-75 s apart; on a 503 or robot check: 2 min, then 4, 8... up to 20
     highlight: true
@@ -729,6 +731,9 @@ sitemaps:
     delay: 3
     every: 30m                    # EKD bot-checks us when read often
     loud_every: 10m
+    changes_every: 5m             # between scans: read only the newest 2 files (~400 KB). EKD's sitemap
+    changes_files: 2              # lists products by last edit, so an edited 30th page moves there with a
+                                  # new <lastmod>: "EKD changed ... - check now" (early warning for wave 2)
 
 cinemas:
   label: Doomsday
