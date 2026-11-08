@@ -119,6 +119,38 @@ items:
     adapter: browser
     paused: true   # blocks the watcher (403 / bot check), even with Playwright
 
+  # Takealot hides this listing from every search, so the search lane never found it (8 Nov 2026).
+  - url: https://www.takealot.com/pokemon-tcg-30th-celebration-figure-collection-mew-mewtwo/PLID104479621
+    name: 30th Figure Collection Mew & Mewtwo (Takealot)
+    every: 60s
+    highlight: true
+
+  # EKD hides these from search (8 Nov 2026). Pages may show EKD's bot check.
+  - url: https://ekdonline.com/product/pokemon-tcg-30th-celebration-ultra-premium-collection-day-espeon/
+    name: 30th UPC Day (EKD)
+    every: 10m
+    highlight: true
+  - url: https://ekdonline.com/product/pokemon-tcg-30th-celebration-ultra-premium-collection-night-umbreon/
+    name: 30th UPC Night (EKD)
+    every: 10m
+    highlight: true
+  - url: https://ekdonline.com/product/pokemon-tcg-30th-celebration-figure-collection-mew/
+    name: 30th Figure Collection Mew (EKD)
+    every: 10m
+    highlight: true
+  - url: https://ekdonline.com/product/pokemon-tcg-30th-celebration-figure-collection-mewtwo/
+    name: 30th Figure Collection Mewtwo (EKD)
+    every: 10m
+    highlight: true
+  - url: https://ekdonline.com/product/pokemon-tcg-30th-celebration-ditto-premium-collection/
+    name: 30th Ditto Premium Collection (EKD)
+    every: 10m
+    highlight: true
+  - url: https://ekdonline.com/product/pokemon-tcg-30th-celebration-mini-tins/
+    name: 30th Mini Tins (EKD)
+    every: 10m
+    highlight: true
+
   # Keychron V5 Max (keyboard) - daily, alert below R1,800
   # Wootware has it too but sits behind a Cloudflare bot check, even with Playwright.
   - url: https://www.takealot.com/keychron-v5-max-wireless-custom-keyboard-brown-switch/PLID98005224
@@ -329,7 +361,7 @@ searches:
     type: woocommerce
     query: 30th
     lane: true
-    every: 3m
+    every: 15m
 
   - name: Geek Zone
     shop: https://www.geek-zone.co.za
@@ -543,12 +575,13 @@ searches:
       - B0H77W4411                # Poster Collection
       - B0H8T1JGDG                # Poster Collection (second listing)
       - B0H7818RCM                # Pokémon ex Box
-      - B0HGN2BV97                # Sylveon ex Box
+      # - B0HGN2BV97              # Sylveon ex Box - 404 on every read since added (8 Nov 2026)
       - B0HGNHT76M                # Greninja ex Box
       - B0H7F8BHC3                # Mini Tin
+      - B0H8YLLXW9                # Mini Tin (second listing, found 8 Nov 2026)
       - B0H77VZBX4                # Tech Sticker Collection
-      - B0HGNCYZSC                # Tech Sticker Collection - Lucario
-      - B0HGNZ1D23                # Tech Sticker Collection - Alolan Exeggutor
+      # - B0HGNCYZSC              # Tech Sticker Collection - Lucario - 404 on every read since added (8 Nov 2026)
+      # - B0HGNZ1D23              # Tech Sticker Collection - Alolan Exeggutor - 404 on every read since added (8 Nov 2026)
       # - B0H7FR54KK              # Battle Deck (Riv has both, so not watched)
       - B0H7FDBNSB                # Knock Out Collection
       - B0H788HLPY                # Figure Collection
@@ -673,6 +706,29 @@ searches:
       - {url: "https://www.weebforce.co.za/products/pokemon-tcg-30th-celebration-figure-collection-mew-mewtwo", adapter: shopify}
       - {url: "https://mithrilvault.co.za/products/pokemon-30th-celebration-figure-collection", adapter: html}
       - {url: "https://cardcache.co.za/products/30th-celebration-figure-collection-mewtwo-30c-704194", adapter: shopify}
+
+# Sitemap discovery (8 Nov 2026): shops list every product page in their sitemaps, even the
+# ones they hide from search (Takealot while sold out, EKD altogether). Each job reads them at
+# `at` times; a new page whose link looks wanted (url_match, default: 30th-celebration, or
+# pokemon + 30th / ultra-premium / figure-collection / ditto) and that passes search_defaults
+# is checked once, alerted as "New listing found via sitemap", and then checked like an item
+# every `every` (`loud_every` if it fits a loud: tier). The first run only records what's there.
+# Stops at the first 403, 429 or bot check. Run one now: python watch.py --sitemap takealot
+sitemaps:
+  - name: Takealot sitemap
+    index: https://www.takealot.com/sitemap.xml
+    include: sitemap_nonbook_     # the product files (103 of them, ~1 MB each; about 6 minutes)
+    at: ["09:45", "18:00"]        # Takealot rebuilds them around 08:00-09:30
+    delay: 3                      # seconds between files
+    every: 3m
+    loud_every: 60s               # UPC, Figure Collection, Ditto
+  - name: EKD sitemap
+    index: https://ekdonline.com/sitemap_index.xml
+    include: product-sitemap      # 9 files
+    at: ["09:50", "18:05"]
+    delay: 3
+    every: 30m                    # EKD bot-checks us when read often
+    loud_every: 10m
 
 cinemas:
   label: Doomsday

@@ -161,6 +161,36 @@ error alert when a lane has gone that long without a clean read, and a line in
 watch.log says when it reads cleanly again. Every 10 minutes watch.log gets a
 `Lanes: N running` line.
 
+### Listings a shop hides from search: sitemaps
+
+Takealot drops a listing from its search while it can't be bought, and some shops
+(EKD) hide products from search altogether, so a search lane can miss a listing
+entirely. Shops still list every product page in the sitemap they publish for search
+engines, so `sitemaps:` jobs read those instead:
+
+```yaml
+sitemaps:
+  - name: Takealot sitemap
+    index: https://www.takealot.com/sitemap.xml   # a sitemap index, or a single sitemap
+    include: sitemap_nonbook_     # which files of the index to read (regex)
+    at: ["09:45", "18:00"]        # when to scan (default); Takealot rebuilds them each morning
+    delay: 3                      # seconds between files
+    every: 3m                     # how often a new find is then checked
+    loud_every: 60s               # ...if it fits a loud: tier
+    # url_match: '...'            # which links count (default: 30th-celebration, or
+                                  # pokemon + 30th / ultra-premium / figure-collection / ditto)
+```
+
+A new link that matches `url_match`, isn't already watched and passes
+`search_defaults` is read once, alerted as **New listing found via sitemap**
+(highlighted, with its loud label), and then checked like an item: it's kept in the
+`tracked` table of history.db, so it survives restarts without touching
+watchlist.yaml. The first run of a job only records what's there. A job stops at the
+first 403, 429 or bot check (with an error alert) and tries again at its next time.
+The jobs run in their own thread under `--loop`; `python watch.py --sitemap takealot`
+runs one now and lists what matched. The Takealot scan reads 103 files (about 93 MB)
+in about 6 minutes.
+
 Anything without `every` uses `default_every` (2h unless you change it on the
 Settings page). Each shop can also have its own `match`, `exclude` and
 `min_price`, which decide which of its products count.

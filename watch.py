@@ -10,6 +10,7 @@ Send a test alert:   python watch.py --test-alert
 Keep running:        python watch.py --loop     (start_watcher.bat; stop with --stop, check with --status)
 Send the summary:    python watch.py --summary
 Show cinema sessions: python watch.py --cinemas          (or --cinemas "エンドゲーム" to try another film)
+Scan a shop sitemap: python watch.py --sitemap takealot  (finds listings the shop hides from search)
 
 Reads watchlist.yaml, checks each product, stores results in history.db,
 and alerts (ntfy, Discord and/or email) only when something changes. Also watches
@@ -17,6 +18,7 @@ Japanese cinemas for a film's showtimes (the "cinemas" section of watchlist.yaml
 """
 
 import argparse
+import gzip
 import html
 import json
 import os
@@ -27,7 +29,7 @@ import sqlite3
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import urlparse
@@ -883,6 +885,9 @@ def db():
         CREATE TABLE IF NOT EXISTS runs (
             key TEXT PRIMARY KEY, last_run TEXT
         );
+        CREATE TABLE IF NOT EXISTS tracked (
+            url TEXT PRIMARY KEY, name TEXT, every TEXT, found_by TEXT, added TEXT
+        );
         CREATE TABLE IF NOT EXISTS showtimes (
             cinema TEXT, title TEXT, date TEXT, time TEXT, formats TEXT, lang TEXT,
             seats TEXT, link TEXT, first_seen TEXT, on_sale_at TEXT,
@@ -1366,6 +1371,196 @@ def search_item(s, name, url, title):
 
 
 # --------------------------------------------------------------------------
+# Sitemap discovery: listings a shop hides from its own search
+# --------------------------------------------------------------------------
+# Takealot drops a listing from search while it can't be bought, and EKD hides some
+# products from search altogether, but both still list every product page in the
+# sitemap they publish for search engines. A `sitemaps:` job reads those files at set
+# times (Takealot rebuilds its sitemaps each morning), and any new page whose link looks
+# like a wanted product is checked once, alerted as a new listing, and then tracked like
+# an item (table `tracked`), so a restock is caught even though search never shows it.
+
+SITEMAP_MATCH = r"30th-celebration|^(?=.*pok.?mon)(?=.*(30th|ultra-premium|figure-collection|ditto))"
+SITEMAP_AT = ["09:45", "18:00"]
+CHALLENGE_RE = re.compile(rb"just a moment|challenge-platform|cf-chl|checking your browser|captcha", re.I)
+LOC_RE = re.compile(rb"<loc>\s*(.*?)\s*</loc>", re.S)
+URL_BLOCK_RE = re.compile(rb"<(?:url|sitemap)>(.*?)</(?:url|sitemap)>", re.S)
+LASTMOD_RE = re.compile(rb"<lastmod>\s*(.*?)\s*</lastmod>", re.S)
+
+
+def sitemap_file(url):
+    """One sitemap file as XML bytes (gzipped or not). A refusal or a bot check raises Refused,
+    so the job stops at once rather than knocking on every file."""
+    r = requests.get(url, headers=HEADERS, timeout=60)
+    body = r.content
+    if r.status_code in (403, 429) or (CHALLENGE_RE.search(body[:4000]) and b"<loc>" not in body[:4000]):
+        raise Refused(f"{url} answered HTTP {r.status_code}"
+                      + ("" if r.status_code in (403, 429) else " with a bot check"))
+    r.raise_for_status()
+    return gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body
+
+
+def sitemap_entries(xml):
+    """(loc, lastmod) for each <url> or <sitemap> in a file."""
+    for block in URL_BLOCK_RE.findall(xml):
+        loc = LOC_RE.search(block)
+        if loc:
+            lastmod = LASTMOD_RE.search(block)
+            yield (html.unescape(loc.group(1).decode("utf-8", "replace").strip()),
+                   lastmod.group(1).decode().strip() if lastmod else "")
+
+
+def listing_key(url):
+    """What identifies a listing: Takealot's PLID (its link's name part can change), else the link."""
+    m = re.search(r"PLID(\d+)", url, re.I)
+    return f"plid{m.group(1)}" if m else url.strip().lower().rstrip("/")
+
+
+def tracked_items(cfg, con):
+    """Listings found by discovery, as items for the main pass (unless watchlist.yaml has them)."""
+    listed = {listing_key(i["url"]) for i in cfg["items"] if i and i.get("url")}
+    return [{"url": url, "name": name, "every": every, "highlight": found_by}
+            for url, name, every, found_by in con.execute("SELECT url, name, every, found_by FROM tracked")
+            if listing_key(url) not in listed]
+
+
+def watched_keys(cfg, con, job_name):
+    """Every listing the watcher already checks: items, tracked, and what the searches have seen."""
+    keys = {listing_key(i["url"]) for i in cfg["items"] if i and i.get("url")}
+    for s in cfg.get("searches") or []:
+        for entry in (s or {}).get("urls") or []:
+            keys.add(listing_key(entry if isinstance(entry, str) else entry["url"]))
+    keys |= {listing_key(u) for (u,) in con.execute("SELECT url FROM tracked")}
+    keys |= {listing_key(u) for (u,) in con.execute(
+        "SELECT url FROM seen WHERE url LIKE 'http%' AND search != ?", (job_name,))}
+    return keys
+
+
+def sitemap_due(con, job, now):
+    """Due once each `at` time passes (default 09:45 and 18:00), and on its very first run."""
+    row = con.execute("SELECT last_run FROM runs WHERE key=?", ("sitemap:" + job["name"],)).fetchone()
+    if not row:
+        return True
+    slots = []
+    for t in as_list(job.get("at") or SITEMAP_AT):
+        h, m = (int(x) for x in str(t).split(":"))
+        today = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        slots.append(today if today <= now else today - timedelta(days=1))
+    return datetime.fromisoformat(row[0]) < max(slots)
+
+
+def run_sitemap(cfg, job, con):
+    """Read one shop's sitemaps and start tracking every new wanted listing in them.
+    The first run only records what is there (no alerts), but does track it."""
+    name = job["name"]
+    started = time.time()
+    defaults = {"exclude_sellers": cfg.get("exclude_sellers"), **(cfg.get("search_defaults") or {}), **job}
+    delay = float(job.get("delay", 3))
+    pattern = re.compile(job.get("url_match") or SITEMAP_MATCH, re.I)
+    include = re.compile(job.get("include") or ".", re.I)
+    marker = "sitemap:" + name
+    first = con.execute("SELECT 1 FROM seen WHERE url=?", (marker,)).fetchone() is None
+    mark_run(con, marker, datetime.now())
+
+    files, total, candidates, stopped = 0, 0, {}, None
+    try:
+        index = sitemap_file(job["index"])
+        files += 1
+        is_index = b"<sitemapindex" in index[:3000]
+        children = [loc for loc, _ in sitemap_entries(index) if include.search(loc)] if is_index else []
+        for loc in children or [job["index"]]:
+            if is_index:
+                time.sleep(delay)
+                xml = sitemap_file(loc)
+                files += 1
+            else:
+                xml = index
+            for url, lastmod in sitemap_entries(xml):
+                total += 1
+                if pattern.search(url):
+                    candidates.setdefault(url, lastmod)
+    except Exception as e:
+        stopped = e
+        log(f"Sitemap '{name}': stopped after {files} files: {e}")
+
+    known = {u for (u,) in con.execute("SELECT url FROM seen WHERE search=?", (name,))}
+    watched = watched_keys(cfg, con, name)
+    added = 0
+    for url in candidates:
+        if url in known:
+            continue
+        if listing_key(url) in watched:
+            con.execute("INSERT OR IGNORE INTO seen (url, search, first_seen) VALUES (?,?,?)",
+                        (url, name, datetime.now().isoformat(timespec="seconds")))
+            continue
+        res = None
+        if not first:
+            time.sleep(delay)
+            try:
+                _, res = check(url, job.get("adapter"), defaults.get("exclude_sellers"))
+            except Exception as e:
+                log(f"Sitemap '{name}': can't read {url} yet ({e}); trying again next run")
+                continue
+            if res.price is None and res.in_stock is None:
+                res.title = None  # a bot check or an empty page: judge it by its link alone
+        title = res.title if res else None
+        con.execute("INSERT OR IGNORE INTO seen (url, search, first_seen, title) VALUES (?,?,?,?)",
+                    (url, name, datetime.now().isoformat(timespec="seconds"), title))
+        if not (keep(defaults, url, res) if res else matches(defaults, title, url)):
+            continue
+        words = title or urlparse(url).path.replace("-", " ")
+        loud = loud_tier(cfg, words)
+        every = job.get("loud_every", job.get("every", "10m")) if loud else job.get("every", "10m")
+        label = title or urlparse(url).path.strip("/").split("/")[-1 if "/product/" in url else 0].replace("-", " ")
+        con.execute("INSERT OR IGNORE INTO tracked (url, name, every, found_by, added) VALUES (?,?,?,?,?)",
+                    (url, f"{label} ({name})", every, name, datetime.now().isoformat(timespec="seconds")))
+        added += 1
+        if first:
+            log(f"Sitemap '{name}': tracking {url} every {every} (first run, no alert)")
+            continue
+        stock = ("pre-order open" if res.note == "pre-order" else "in stock") if res.in_stock \
+            else "not in stock" if res.in_stock is False else "stock unknown"
+        hl, mention = loud_highlight(cfg, words, name)
+        log(f"ALERT New listing found via sitemap: {label} [{hl}], tracking every {every}")
+        notify(cfg, f"New listing found via sitemap ({name})",
+               f"{label} ({money(res.price, currency_for(url))}, {stock}). "
+               f"Hidden from the shop's search; now checked every {every}.",
+               url, urgent=bool(res.in_stock), highlight=hl,
+               cart_url=res.cart_url if res.in_stock else None, mention=mention,
+               ring=bool(res.in_stock) and currency_for(url) == "ZAR")
+        if res.price is not None or res.in_stock is not None:
+            prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
+            save(con, cfg, {"url": url, "name": label, "highlight": name}, url, name, res, prev)
+    if first and not stopped:
+        con.execute("INSERT OR IGNORE INTO seen (url, search, first_seen) VALUES (?,?,?)",
+                    (marker, name, datetime.now().isoformat(timespec="seconds")))
+    con.commit()
+    log(f"Sitemap '{name}': {files} files, {total} links, {len(candidates)} look wanted, "
+        f"{added} newly tracked, {time.time() - started:.0f} s" + (" (stopped early)" if stopped else ""))
+    if isinstance(stopped, requests.HTTPError):
+        notify(cfg, f"{name} refused the sitemap scan",
+               f"{name} answered with a refusal or bot check after {files} files ({stopped}). "
+               "It tries again at the next scheduled time.", error=True)
+    return {"files": files, "links": total, "candidates": candidates, "added": added, "stopped": stopped}
+
+
+def sitemap_lane(stop):
+    """Runs each `sitemaps:` job when it's due, in a thread of its own (a scan takes minutes)."""
+    con = db()
+    con.row_factory = sqlite3.Row
+    while not stop.is_set():
+        try:
+            cfg = load_config()
+            for job in cfg.get("sitemaps") or []:
+                if job and job.get("name") and not job.get("paused") and sitemap_due(con, job, datetime.now()):
+                    run_sitemap(cfg, job, con)
+        except Exception:
+            crash("sitemap lane")
+        stop.wait(60)
+    con.close()
+
+
+# --------------------------------------------------------------------------
 # Cinema showtimes in Japan
 # --------------------------------------------------------------------------
 # Each chain's own site builds its timetable with JavaScript, but eiga.com shows
@@ -1611,6 +1806,7 @@ def run(force=False, skip_fast=False):
 
     now = datetime.now()
     items = [i for i in cfg["items"] if i and i.get("url") and not i.get("paused")]
+    items += tracked_items(cfg, con)
     searches = [s for s in cfg.get("searches") or [] if s and not s.get("paused")]
     if skip_fast:
         searches = [s for s in searches if not is_fast(s)]
@@ -1825,6 +2021,7 @@ def loop():
     log(f"Watcher started (pid {os.getpid()}); stop it with: python watch.py --stop")
     stop, lanes = threading.Event(), {}
     last_heartbeat = 0
+    threading.Thread(target=sitemap_lane, args=(stop,), daemon=True).start()
     while not STOP_FILE.exists():
         try:
             cfg = load_config()
@@ -1987,6 +2184,7 @@ def main():
     ap.add_argument("--test", metavar="URL", help="check one URL and print what was found")
     ap.add_argument("--adapter", choices=ADAPTERS, help="force a parser for --test")
     ap.add_argument("--search", metavar="NAME", help="run one shop search from watchlist.yaml and print matches")
+    ap.add_argument("--sitemap", metavar="NAME", help="run one sitemaps: job now (tracks and alerts as usual)")
     ap.add_argument("--compare", action="store_true", help="show SA and import prices side by side, in rand")
     ap.add_argument("--history", metavar="URL")
     ap.add_argument("--test-alert", action="store_true")
@@ -2017,6 +2215,18 @@ def main():
                 for url, res in found.items():
                     stock = {True: "in stock", False: "out", None: "?"}[res.in_stock]
                     print(f"  {money(res.price, currency_for(url)):>12}  {stock:8} {res.note:9} {res.title}\n      {url}")
+    elif a.sitemap:
+        cfg = load_config()
+        con = db()
+        con.row_factory = sqlite3.Row
+        for job in cfg.get("sitemaps") or []:
+            if job and a.sitemap.lower() in job.get("name", "").lower():
+                r = run_sitemap(cfg, job, con)
+                print(f"{job['name']}: {r['files']} files, {r['links']} links, "
+                      f"{len(r['candidates'])} look wanted, {r['added']} newly tracked"
+                      + (f"; stopped: {r['stopped']}" if r["stopped"] else ""))
+                for url, lastmod in sorted(r["candidates"].items()):
+                    print(f"  {lastmod[:10]:10}  {url}")
     elif a.compare:
         cfg = load_config()
         con = db()
