@@ -1384,8 +1384,10 @@ def run_searches(cfg, searches, con, pause, now, quiet=False):
         for url, res in found.items():
             known = con.execute("SELECT 1 FROM seen WHERE url=?", (url,)).fetchone()
             if not known:
+                # seen_as: a second lane on the same shop (e.g. a faster broad query) hands its
+                # finds to the main lane, whose track_listings then keeps checking them.
                 con.execute("INSERT INTO seen (url, search, first_seen, title) VALUES (?,?,?,?)",
-                            (url, name, datetime.now().isoformat(timespec="seconds"), res.title))
+                            (url, s.get("seen_as") or name, datetime.now().isoformat(timespec="seconds"), res.title))
                 if not first_scan and s.get("alert_new", True) and not getattr(res, "seed", False):
                     stock = ("pre-order open" if res.note == "pre-order" else "in stock") \
                         if res.in_stock else "not in stock yet"

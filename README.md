@@ -216,6 +216,10 @@ read normally once the shop answers again. A WooCommerce page that already says 
 it's in stock isn't re-read in a headless browser just because it shows no price (EKD
 shows R 0.00 before launch, and its host bot-checks headless browsers).
 
+`seen_as: <lane>` lets a second lane on the same shop hand its new listings to another
+lane, e.g. "Takealot fast" (the broad query every 90 s, 07:00-22:00, release week only)
+passes its finds to the "Takealot" lane, whose `track_listings` keeps checking them.
+
 Anything without `every` uses `default_every` (2h unless you change it on the
 Settings page). Each shop can also have its own `match`, `exclude` and
 `min_price`, which decide which of its products count.

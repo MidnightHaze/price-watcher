@@ -566,6 +566,19 @@ searches:
                                   # so every listing it has shown is also checked directly
     highlight: true               # loudest alerts: max ntfy priority, orange in Discord, TAKEALOT up front
 
+  # Release week (from 8 Nov 2026): the broad query every 90 s in the daytime, on top of the
+  # 3 m lane above, to catch a listing that sells out within minutes. Drop it after release week.
+  - name: Takealot fast
+    shop: https://www.takealot.com
+    type: takealot
+    query: pokemon 30th celebration
+    lane: true
+    every: 90s
+    only_between: 07:00-22:00     # outside these hours only the 3 m lane runs
+    probe_every: 2h
+    seen_as: Takealot             # its finds are tracked by the Takealot lane (track_listings)
+    highlight: true
+
   - name: Amazon
     shop: https://www.amazon.co.za
     type: amazon                  # Amazon's offer list per ASIN; search hides sold-out listings
