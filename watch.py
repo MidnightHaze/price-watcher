@@ -27,6 +27,7 @@ import re
 import smtplib
 import sqlite3
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -75,8 +76,46 @@ def log(msg):
         f.write(line + "\n")
 
 
+_cfg_now = {}     # the last config load_config() read, for alerts raised deep in get()
+_blocked = {}     # host -> [first refusal, rang] for hosts under ring_when_blocked
+_blocked_lock = threading.Lock()
+
+
+def note_answer(url, status):
+    """ring_when_blocked: {host: minutes} in watchlist.yaml. EKD shuts the watcher out with
+    403s right around its drops (10 and 12 Nov 2026), so a host that keeps refusing for that
+    many minutes rings the phone once ("check it yourself"), and says so when it answers again."""
+    rules = _cfg_now.get("ring_when_blocked") or {}
+    host = urlparse(url).netloc.lower().removeprefix("www.")
+    if host not in rules:
+        return
+    alert = None
+    with _blocked_lock:
+        if status in (403, 429):
+            b = _blocked.setdefault(host, [time.time(), False])
+            mins = (time.time() - b[0]) / 60
+            if not b[1] and mins >= float(rules[host] or 10):
+                b[1] = True
+                alert = "blocked"
+        elif 200 <= status < 300 and host in _blocked:
+            since, rang = _blocked.pop(host)
+            mins = (time.time() - since) / 60
+            alert = "back" if rang else None
+    if alert == "blocked":
+        log(f"BLOCKED {host}: refusing the watcher for {mins:.0f} minutes, ringing")
+        notify(_cfg_now, f"{host} is blocking the watcher - check it yourself now",
+               f"{host} has refused every read for {mins:.0f} minutes (HTTP {status}). It has done "
+               "this right as stock went up before, so a drop may be live and the watcher can't see it.",
+               url=f"https://{host}/", urgent=True, ring=True)
+    elif alert == "back":
+        log(f"UNBLOCKED {host}: answering again after {mins:.0f} minutes")
+        notify(_cfg_now, f"{host} is answering the watcher again",
+               f"Blocked for {mins:.0f} minutes; reads are back to normal.", error=True)
+
+
 def get(url, **kw):
     r = requests.get(url, headers=HEADERS, timeout=30, **kw)
+    note_answer(url, r.status_code)
     r.raise_for_status()
     # requests assumes Latin-1 when the server names no charset; shop pages are UTF-8.
     if "charset" not in r.headers.get("content-type", "").lower():
@@ -1259,6 +1298,8 @@ def load_config():
         SHOPS[domain.lower().removeprefix("www.")] = info.get("adapter", "html")
         if info.get("currency", "ZAR") != "ZAR":
             CURRENCY[domain.lower().removeprefix("www.")] = info["currency"]
+    global _cfg_now
+    _cfg_now = cfg
     return cfg
 
 
@@ -1476,6 +1517,7 @@ def sitemap_file(url):
     """One sitemap file as XML bytes (gzipped or not). A refusal or a bot check raises Refused,
     so the job stops at once rather than knocking on every file."""
     r = requests.get(url, headers=HEADERS, timeout=60)
+    note_answer(url, r.status_code)
     body = r.content
     if r.status_code in (403, 429) or (CHALLENGE_RE.search(body[:4000]) and b"<loc>" not in body[:4000]):
         raise Refused(f"{url} answered HTTP {r.status_code}"

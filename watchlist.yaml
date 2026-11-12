@@ -58,6 +58,11 @@ rush:
 # Gone-quiet alarm: an error alert when a shop's lane has had no clean read this long.
 quiet_minutes: 20
 
+# Ring the phone (ntfy) when a shop has refused every read (403/429) for this many minutes.
+# EKD blocks the watcher right around its drops (10 and 12 Nov 2026), so a block = check it yourself.
+ring_when_blocked:
+  ekdonline.com: 10
+
 delay_seconds: [3, 7]        # random pause between requests, to be polite
 alert_after_failures: 6     # tell me if a page can't be read this many times in a row
 
