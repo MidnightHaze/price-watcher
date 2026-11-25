@@ -1227,8 +1227,11 @@ def money(p, currency="ZAR"):
     return f"R {p:,.2f}" if currency == "ZAR" else f"{currency} {p:,.2f}"
 
 
-def decide_alerts(item, res, prev):
-    """Return a list of (title, body, urgent) for what changed since last check."""
+def decide_alerts(item, res, prev, stale_hours=None):
+    """Return a list of (title, body, urgent) for what changed since last check.
+    stale_hours: hours since the last clean read when that is over the stale limit. Then an
+    in-stock read counts as a restock even if the old state was in stock too (the shop may have
+    sold out and restocked while the watcher couldn't see it, e.g. Toys R Us 25 Nov)."""
     alerts = []
     name = item.get("name") or res.title or item["url"]
     target = item.get("target_price")
@@ -1241,9 +1244,11 @@ def decide_alerts(item, res, prev):
     was_in = None if prev is None else (None if prev["in_stock"] is None else bool(prev["in_stock"]))
     old_price = None if prev is None else prev["price"]
 
-    if want_restock and res.in_stock and was_in is False:
+    if want_restock and res.in_stock and (was_in is False or (was_in and stale_hours)):
         seller = f", {res.note}" if res.note.startswith(("sold by", "at ")) else ""
-        alerts.append((f"Back in stock: {name}", f"{name} is {stock_word} at {m(res.price)}{seller}.", True))
+        unseen = f" (not read for {stale_hours:.0f} h)" if was_in else ""
+        alerts.append((f"Back in stock: {name}",
+                       f"{name} is {stock_word} at {m(res.price)}{seller}{unseen}.", True))
 
     if res.price is not None:
         hit_target = target is not None and res.price <= target
@@ -1351,7 +1356,21 @@ def save(con, cfg, item, url, shop, res, prev, quiet=False):
     if not (quiet and unchanged):
         log(f"{shop:22} {shown:>12}  {stock:8} {res.note:9} {res.title or url}  [{res.source}]")
 
-    for title, body, urgent in decide_alerts(item, res, prev):
+    stale = None
+    if res.in_stock and prev is not None and prev["in_stock"]:
+        last = con.execute("SELECT checked_at FROM checks WHERE url=? AND error IS NULL "
+                           "ORDER BY checked_at DESC LIMIT 1", (url,)).fetchone()
+        if last and last[0]:
+            hours = (datetime.now() - datetime.fromisoformat(last[0])).total_seconds() / 3600
+            # A slow item (every: 1d) is meant to go unread for hours; only a gap well past its own
+            # interval means the watcher was blind.
+            try:
+                every_h = (parse_every(item.get("every") or cfg.get("default_every") or DEFAULT_EVERY) or 0) / 60
+            except ValueError:
+                every_h = 0
+            if hours >= max(float(cfg.get("stale_hours", 3)), 4 * every_h):
+                stale = hours
+    for title, body, urgent in decide_alerts(item, res, prev, stale):
         highlight, mention = loud_highlight(cfg, res.title or item.get("name"), item.get("highlight"))
         log(f"ALERT {title}" + (f" [{highlight}]" if highlight else ""))
         notify(cfg, title, body, url, urgent, highlight=highlight,
@@ -1492,7 +1511,7 @@ def search_item(s, name, url, title):
     """The item settings a shop search's listing is alerted with."""
     return {"url": url, "name": f"{title} ({name})", "restock": s.get("restock", True),
             "any_price_drop": s.get("any_price_drop", False),
-            "highlight": name if s.get("highlight") else None}
+            "highlight": name if s.get("highlight") else None, "every": s.get("every")}
 
 
 # --------------------------------------------------------------------------
@@ -1961,6 +1980,11 @@ def is_due(con, key, entry, cfg, now):
         if not in_window(entry.get("only_between") or cfg.get("only_between"), now):
             return False
         every = parse_every(entry.get("every") or cfg.get("default_every") or DEFAULT_EVERY)
+        # every_from: {2026-12-08: 30m} switches to a new interval from that date on (latest date wins)
+        today = now.date().isoformat()
+        for day, value in sorted((str(d), v) for d, v in (entry.get("every_from") or {}).items()):
+            if day <= today:
+                every = parse_every(value)
     except ValueError as e:
         log(f"{key}: {e}; using every {DEFAULT_EVERY}")
         every = parse_every(DEFAULT_EVERY)
@@ -2126,6 +2150,7 @@ def rush_factor(cfg, now):
 
 _last_good = {}   # lane name -> time of its last clean pass, for the gone-quiet alarm
 _quiet = set()    # lanes already reported as quiet, so it's one message per quiet spell
+_quiet_rang = set()  # lanes that rang the phone for being blind too long (once per spell)
 _probing = set()  # lanes of a shop that blocks us (probe_every), tried rarely and not called quiet
 PROBE_AFTER = 3   # refusals in a row before a lane with probe_every switches to probing
 
@@ -2263,6 +2288,7 @@ def check_quiet(cfg, lanes):
     """Gone-quiet alarm: a lane with no clean pass for quiet_minutes (blocked, broken or
     stuck) sends one error alert, and a note when it reads cleanly again."""
     own = {search_name(s): s.get("quiet_minutes") for s in cfg.get("searches") or [] if s}
+    shops = {search_name(s): s.get("shop") for s in cfg.get("searches") or [] if s}
     for name, t in lanes.items():
         if not t.is_alive() or name in _probing:
             continue
@@ -2275,9 +2301,24 @@ def check_quiet(cfg, lanes):
             notify(cfg, f"{name} has gone quiet",
                    f"The watcher hasn't had a clean read of {name} for {since / 60:.0f} minutes "
                    f"(refused, failing or stuck). Stock changes there could be missed.", error=True)
-        elif since < limit and name in _quiet:
+        # Ring the phone once when a ZAR shop stays blind for quiet_ring_minutes (default 60):
+        # Toys R Us timed out for two weeks with only a silent Discord note, and a restock was missed.
+        ring_after = float(cfg.get("quiet_ring_minutes", 60)) * 60
+        shop = shops.get(name)
+        if (since >= max(limit, ring_after) and name not in _quiet_rang and shop
+                and currency_for(shop) == "ZAR"):
+            _quiet_rang.add(name)
+            log(f"QUIET '{name}': no clean read for {since / 60:.0f} minutes, ringing")
+            notify(cfg, f"{name} can't be read",
+                   f"The watcher hasn't had a clean read of {name} for {since / 60:.0f} minutes. "
+                   f"Restocks there will be missed until it reads again; check the shop yourself.",
+                   url=shop, urgent=True, error=True, ring=True)
+        if since < limit and name in _quiet:
             _quiet.discard(name)
             log(f"'{name}' is reading cleanly again")
+        if since < limit and name in _quiet_rang:
+            _quiet_rang.discard(name)
+            notify(cfg, f"{name} is reading again", f"The watcher can read {name} again.", url=shop)
 
 
 def keepalive():

@@ -757,7 +757,8 @@ cinemas:
   label: Doomsday
   movie: アベンジャーズ.*ドゥームズデイ|avengers.*doomsday   # regex on the film title
   language: [字幕, ""]       # alert for subtitled, or sessions that don't say; 吹替 = dubbed
-  every: 3h                  # tickets sell out fast: try 30m from about Dec 8
+  every: 3h                  # tickets sell out fast, so:
+  every_from: {2026-12-08: 30m}   # every 30 min from Dec 8 (Riv's OK, 21 Nov)
   groups:
     - name: Tokyo            # there Dec 17-18; release is Fri Dec 18, the 17th catches previews
       alert_dates: [2026-12-17, 2026-12-18]
