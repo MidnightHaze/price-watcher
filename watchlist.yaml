@@ -469,7 +469,7 @@ searches:
     every: 3m
 
   - name: Otaku Kulture
-    shop: https://otakukulture.co.za
+    shop: https://otakutcg.co.za
     type: shopify-search          # its collection JSON answers 429 since 27 Oct; 10 results per query
     query:
       - 30th celebration elite trainer box
@@ -706,7 +706,7 @@ searches:
     every: 60s
     urls:
       - {url: "https://cardcache.co.za/products/30th-celebration-ultra-premium-collection-day-30c-704190", adapter: shopify}
-      - {url: "https://otakukulture.co.za/products/pokemon-30th-celebration-ultra-premium-collection", adapter: shopify}
+      - {url: "https://otakutcg.co.za/products/pokemon-30th-celebration-ultra-premium-collection", adapter: shopify}
       - {url: "https://pokestore.co.za/product/pokemon-30th-celebration-ultra-premium-collection/", adapter: woocommerce}
       - {url: "https://mithrilvault.co.za/products/pokemon-30th-celebration-ultra-premium-collection", adapter: html}
       - {url: "https://cardcache.co.za/products/30th-celebration-ultra-premium-collection-night-30c-704191", adapter: shopify}
@@ -720,7 +720,7 @@ searches:
     every: 2m
     urls:
       - {url: "https://cardcache.co.za/products/30th-celebration-figure-collection-mew-30c-704193", adapter: shopify}
-      - {url: "https://otakukulture.co.za/products/pokemon-30th-celebration-figure-collection", adapter: shopify}
+      - {url: "https://otakutcg.co.za/products/pokemon-30th-celebration-figure-collection", adapter: shopify}
       - {url: "https://pokestore.co.za/product/pokemon-tcg-30th-celebration-figure-collection-mewmewtwo-random-artwork/", adapter: woocommerce}
       - {url: "https://www.gstopza.co.za/products/pokemon-tcg-30th-celebration-figure-collection-mew-mewtwo", adapter: shopify}
       - {url: "https://www.weebforce.co.za/products/pokemon-tcg-30th-celebration-figure-collection-mew-mewtwo", adapter: shopify}
