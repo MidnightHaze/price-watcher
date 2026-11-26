@@ -51,7 +51,7 @@ loud:
 # Release-day mode: on these dates, between these hours, shops in their own lane wait only
 # `factor` times as long between checks (0.6: a 90 s shop is read about every 54 s).
 rush:
-  dates: [2026-11-06]          # 30th Celebration wave 2 official release (Friday)
+  dates: [2026-11-06, 2026-11-27]  # wave 2 release; Black Friday (Level Up's wave 2 online drop)
   between: 05:00-14:00
   factor: 0.6
 
@@ -321,11 +321,15 @@ searches:
   - name: Level Up
     shop: https://levelupstore.co.za
     type: shopify-search
-    query: [pokemon 30th, 30th celebration, 30th ultra premium collection, 30th premium collection]
+    # Quoted phrases: Level Up's search shows only 10 results, and plain words filled all 10
+    # with in-stock Funko "30th Anniversary" and Chinese 30th items (checked 26 Nov), which
+    # could push a new English wave 2 listing out. The quoted phrase gives 5 clean hits.
+    query: ['"30th celebration" pokemon', 'pokemon 30th', '"30th anniversary" pokemon',
+            '"ultra-premium collection" pokemon', '"figure collection" pokemon']
     lane: true                    # a lane of its own, so it never waits for the other shops
     rotate_queries: true          # one of the queries below per pass, taking turns...
-    every_pass: 30th celebration  # ...plus this broad one every pass: in-stock items come first
-    every: 3m
+    every_pass: '"30th celebration"'  # ...plus this one every pass: in-stock items come first
+    every: 2m                     # Level Up's wave 2 drop is Black Friday (27 Nov)
 
   - name: Vitika Imports
     shop: https://vitikaimports.co.za
