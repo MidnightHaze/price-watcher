@@ -329,7 +329,7 @@ searches:
     lane: true                    # a lane of its own, so it never waits for the other shops
     rotate_queries: true          # one of the queries below per pass, taking turns...
     every_pass: '"30th celebration"'  # ...plus this one every pass: in-stock items come first
-    every: 2m                     # Level Up's wave 2 drop is Black Friday (27 Nov)
+    every: 1m                     # Level Up drops in small batches all day on Black Friday (27 Nov)
 
   - name: Vitika Imports
     shop: https://vitikaimports.co.za
