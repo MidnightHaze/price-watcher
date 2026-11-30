@@ -9,7 +9,8 @@ name: Cloud price watcher
 
 on:
   # Back on 2026-11-30 while Riv is travelling and the PC can't be checked.
-  # To turn it off again, comment out these two schedule lines (or Disable workflow in the Actions tab).
+  # To turn it off: Actions tab > Cloud price watcher > ... > Disable workflow. Each run starts the next
+  # one itself (GitHub's cron can go hours without firing), so the cron is only a backup.
   # Each run keeps watching for 20 minutes; a new run is queued every 20,
   # and waits in the queue (concurrency below), so there's always one going.
   schedule:
@@ -22,6 +23,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write   # to start the next run (see the last step)
 
 jobs:
   watch:
@@ -75,3 +77,9 @@ jobs:
         run: |
           cat watch.log 2>/dev/null || echo "Nothing was due this run."
           cat watch.out.log 2>/dev/null || true
+
+      - name: Start the next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run cloud-watch.yml --repo "${{ github.repository }}" --ref main
