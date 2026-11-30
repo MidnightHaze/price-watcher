@@ -2287,6 +2287,8 @@ def loop():
 def check_quiet(cfg, lanes):
     """Gone-quiet alarm: a lane with no clean pass for quiet_minutes (blocked, broken or
     stuck) sends one error alert, and a note when it reads cleanly again."""
+    if os.environ.get("WATCHER_QUIET_ALARM") == "off":
+        return  # the GitHub Actions copy restarts every ~20 min and some shops always block it
     own = {search_name(s): s.get("quiet_minutes") for s in cfg.get("searches") or [] if s}
     shops = {search_name(s): s.get("shop") for s in cfg.get("searches") or [] if s}
     for name, t in lanes.items():
