@@ -8,10 +8,12 @@
 name: Cloud price watcher
 
 on:
-  # schedule turned off 2026-10-20: the PC is running the watcher again.
-  # To use the cloud again, restore:
-  # schedule:
-  #   - cron: "*/5 * * * *"
+  # Back on 2026-11-30 while Riv is travelling and the PC can't be checked.
+  # To turn it off again, comment out these two schedule lines (or Disable workflow in the Actions tab).
+  # Each run checks whatever is due every minute for 25 minutes; a new run starts every 20,
+  # and waits in the queue (concurrency below), so there's always one going.
+  schedule:
+    - cron: "*/20 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -24,7 +26,7 @@ permissions:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       TZ: Africa/Johannesburg   # schedules, only_between and the daily summary use SA time
       WATCHER_DISCORD_WEBHOOK: ${{ secrets.WATCHER_DISCORD_WEBHOOK }}
@@ -50,7 +52,15 @@ jobs:
           restore-keys: watcher-state-
 
       - name: Check shops
-        run: python watch.py
+        # One pass a minute: each shop is only checked when its own `every` is up
+        # (60s/90s/3m shops get a 1-2 minute cadence here). Plain passes, not --loop,
+        # because --loop's gone-quiet alarm would re-fire every run for shops that block GitHub.
+        run: |
+          end=$((SECONDS + 25 * 60))
+          while [ $SECONDS -lt $end ]; do
+            python watch.py || echo "pass failed, carrying on"
+            sleep 60
+          done
 
       - name: Save history
         if: always()
