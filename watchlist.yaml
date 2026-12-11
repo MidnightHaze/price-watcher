@@ -759,6 +759,7 @@ sitemaps:
 
 cinemas:
   label: Doomsday
+  resend: 2026-12-11         # change this value to re-send the current listings once
   movie: アベンジャーズ.*ドゥームズデイ|avengers.*doomsday   # regex on the film title
   language: [字幕, ""]       # alert for subtitled, or sessions that don't say; 吹替 = dubbed
   every: 3h                  # tickets sell out fast, so:

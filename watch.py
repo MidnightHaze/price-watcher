@@ -1856,6 +1856,10 @@ def check_cinemas(cfg, con, pause):
     want_lang = as_list(c.get("language") or ["字幕", ""])  # "" = language not shown
     now = datetime.now().isoformat(timespec="seconds")
     urgent, info, links = [], [], []
+    # cinemas: resend: <any new value> re-sends the current listings once, e.g. after a missed alert.
+    resend_key = f"cinemas-resend:{c.get('resend')}" if c.get("resend") else None
+    resend = bool(resend_key) and not con.execute(
+        "SELECT 1 FROM runs WHERE key=?", (resend_key,)).fetchone()
 
     for cin in cinema_list(cfg):
         name, path = cin.get("name") or cin["eiga"], str(cin["eiga"]).strip("/")
@@ -1895,6 +1899,9 @@ def check_cinemas(cfg, con, pause):
             f"{', '.join(d[5:] for d in cin['alert_dates']) or 'no alert dates'}")
 
         hot = [s for s in new + opened if s.date in cin["alert_dates"] and s.lang in want_lang]
+        if resend:
+            # One-off: re-send everything already listed on the alert dates (cinemas: resend:).
+            hot = [s for s in shows if s.date in cin["alert_dates"] and s.lang in want_lang]
         if hot:
             # Show the whole day for the alert dates, so you can compare formats and seats.
             urgent.append(f"**{name}** ({cin['group']})\n" + "\n".join(describe(target)))
@@ -1914,11 +1921,15 @@ def check_cinemas(cfg, con, pause):
     if urgent:
         title = f"{label} showtimes: {len(urgent)} cinema{'s' if len(urgent) > 1 else ''}"
         log(f"ALERT {title}")
-        notify(cfg, title, "\n\n".join(urgent)[:3900], links[0] if links else None, urgent=True)
+        # Tickets sell out fast: ring ntfy at urgent priority and ping on Discord like a highlight.
+        notify(cfg, title, "\n\n".join(urgent)[:3900], links[0] if links else None, urgent=True,
+               ring=True, highlight=label)
     if info:
         title = f"{label}: cinema update"
         log(f"ALERT {title}")
-        notify(cfg, title, "\n".join(info)[:3900], None)
+        notify(cfg, title, "\n".join(info)[:3900], None, highlight=label)
+    if resend:
+        mark_run(con, resend_key, datetime.now())
 
 
 def print_cinemas(cfg, movie_re=None):
