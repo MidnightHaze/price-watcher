@@ -53,6 +53,12 @@ jobs:
           key: watcher-state-${{ github.run_id }}
           restore-keys: watcher-state-
 
+      - name: Check alert settings
+        # Says whether the alert secrets reached this run (never prints them).
+        run: |
+          [ -n "$WATCHER_DISCORD_WEBHOOK" ] && echo "Discord webhook: set" || echo "::warning::Discord webhook secret WATCHER_DISCORD_WEBHOOK is EMPTY - no Discord alerts"
+          [ -n "$WATCHER_NTFY_TOPIC" ] && echo "ntfy topic: set" || echo "::warning::ntfy secret WATCHER_NTFY_TOPIC is EMPTY - no ntfy alerts"
+
       - name: Check shops
         # The same --loop the PC runs (each shop in its own parallel lane), for 20 minutes,
         # then a clean stop so history is saved. A queued run picks up straight after.
