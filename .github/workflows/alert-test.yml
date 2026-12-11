@@ -1,0 +1,39 @@
+# Manual check that the cloud watcher's alerts reach you. Run it from the Actions tab.
+# It sends one test alert to Discord and ntfy and prints where they went (never the secrets).
+name: Alert test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      WATCHER_DISCORD_WEBHOOK: ${{ secrets.WATCHER_DISCORD_WEBHOOK }}
+      WATCHER_NTFY_TOPIC: ${{ secrets.WATCHER_NTFY_TOPIC }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests pyyaml
+      - name: Where do alerts go?
+        shell: python
+        run: |
+          import os, requests
+          wh = os.environ.get("WATCHER_DISCORD_WEBHOOK", "").strip()
+          print("Discord webhook set:", bool(wh), "| looks like a Discord webhook URL:",
+                wh.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")))
+          if wh:
+              r = requests.get(wh, timeout=20)
+              print("Discord webhook lookup: HTTP", r.status_code)
+              if r.ok:
+                  j = r.json()
+                  print("  webhook name:", j.get("name"), "| channel id:", j.get("channel_id"), "| server id:", j.get("guild_id"))
+              else:
+                  print("  ", r.text[:200])
+          t = os.environ.get("WATCHER_NTFY_TOPIC", "").strip()
+          print("ntfy topic set:", bool(t), "| length:", len(t), "| has spaces/newlines:", t != os.environ.get("WATCHER_NTFY_TOPIC", ""))
+      - name: Send a test alert
+        run: python watch.py --test-alert && cat watch.log 2>/dev/null || true

@@ -1177,8 +1177,10 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=No
             headers["Priority"] = "high"
         server = ntfy.get("server", "https://ntfy.sh").rstrip("/")
         try:
-            requests.post(f"{server}/{ntfy['topic']}", data=body.encode("utf-8"),
-                          headers=headers, timeout=20)
+            r = requests.post(f"{server}/{ntfy['topic']}", data=body.encode("utf-8"),
+                              headers=headers, timeout=20)
+            if r.status_code >= 300:
+                log(f"ntfy failed: HTTP {r.status_code} {r.text[:200]}")
         except Exception as e:
             log(f"ntfy failed: {e}")
 
@@ -1200,7 +1202,8 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=No
             payload["content"] = f"{mention + ' ' if mention else ''}{title}"[:2000]
         try:
             r = requests.post(webhook, json=payload, timeout=20)
-            r.raise_for_status()
+            if r.status_code >= 300:
+                log(f"discord failed: HTTP {r.status_code} {r.text[:200]}")
         except Exception as e:
             log(f"discord failed: {e}")
 
@@ -2498,7 +2501,8 @@ def main():
         send_summary(load_config(), con)
         print("Sent.")
     elif a.test_alert:
-        notify(load_config(), "Price watcher test", "If you can read this, alerts work.")
+        notify(load_config(), "Price watcher test", "If you can read this, alerts work.",
+               ring=True, highlight="TEST")
         print("Sent.")
     elif a.loop:
         return loop()
