@@ -1176,8 +1176,13 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=No
         elif urgent:
             headers["Priority"] = "high"
         server = ntfy.get("server", "https://ntfy.sh").rstrip("/")
+        topic = str(ntfy["topic"]).strip()
+        if "/" in topic:  # a full topic URL was pasted (e.g. https://ntfy.sh/name): use it as is
+            server, topic = topic.rstrip("/").rsplit("/", 1)
+            if "://" not in server:
+                server = "https://" + server
         try:
-            r = requests.post(f"{server}/{ntfy['topic']}", data=body.encode("utf-8"),
+            r = requests.post(f"{server}/{topic}", data=body.encode("utf-8"),
                               headers=headers, timeout=20)
             if r.status_code >= 300:
                 log(f"ntfy failed: HTTP {r.status_code} {r.text[:200]}")

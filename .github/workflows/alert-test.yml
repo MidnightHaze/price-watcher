@@ -35,5 +35,6 @@ jobs:
                   print("  ", r.text[:200])
           t = os.environ.get("WATCHER_NTFY_TOPIC", "").strip()
           print("ntfy topic set:", bool(t), "| length:", len(t), "| has spaces/newlines:", t != os.environ.get("WATCHER_NTFY_TOPIC", ""))
+          print("ntfy topic looks like a full URL:", t.startswith("http"), "| contains '/':", "/" in t)
       - name: Send a test alert
         run: python watch.py --test-alert && cat watch.log 2>/dev/null || true
