@@ -373,6 +373,7 @@ searches:
     every: 15m
 
   - name: Geek Zone
+    paused: true                  # refuses the cloud watcher (403 every run); paused by Riv 2026-12-25
     shop: https://www.geek-zone.co.za
     type: woocommerce
     query: 30th
@@ -464,6 +465,7 @@ searches:
     every: 5m
 
   - name: Multiverse
+    paused: true                  # refuses the cloud watcher (403 since 8 Dec); paused by Riv 2026-12-25
     shop: https://multi-verse.co.za
     type: listing                 # not Shopify JSON; read the 30th collection page
     listing: https://multi-verse.co.za/collections/30th-celebration
