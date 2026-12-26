@@ -686,6 +686,7 @@ searches:
     highlight: true
 
   - name: Checkers
+    paused: true                  # paused by Riv 2026-12-26; mostly refuses the cloud watcher (403)
     shop: https://www.checkers.co.za
     type: checkers                # Checkers Sixty60's catalogue; in stock = you can order it now
     locations:                    # stock is per store: the stores that deliver to each suburb
