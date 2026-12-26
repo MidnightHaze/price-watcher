@@ -747,6 +747,8 @@ sitemaps:
     include: sitemap_nonbook_     # the product files (103 of them, ~1 MB each; about 6 minutes)
     at: ["09:45", "18:00"]        # Takealot rebuilds them around 08:00-09:30
     delay: 3                      # seconds between files
+    phone_scan: true              # also take finds from Riv's phone (tools/phone_scan.sh); Takealot
+                                  # refuses this scan from GitHub
     every: 3m
     loud_every: 60s               # UPC, Figure Collection, Ditto
   - name: EKD sitemap

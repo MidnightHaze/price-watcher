@@ -192,6 +192,12 @@ runs one now and lists what matched. The Takealot scan reads 103 files (about 93
 in about 6 minutes.
 
 `changes_every: 5m` (with `changes_files: 2`) adds a light check between scans for
+`phone_scan: true` on a job also takes finds from an Android phone, for a shop that refuses the
+scan from GitHub's servers. The phone runs `tools/phone_scan.sh` in Termux (setup is at the top of
+that file) and sends its finds through the private ntfy topic `<your topic>-scan`. While the
+phone keeps scanning, the watcher skips its own scan of that shop; if the phone is silent for
+36 hours it sends an alert.
+
 WordPress shops (Yoast sitemaps, e.g. EKD): Yoast lists products oldest edit first, with
 each one's last edit time, so a product that was just edited moves into the last file
 with a new `<lastmod>`. Only the newest files are read, and a 30th page that changed or

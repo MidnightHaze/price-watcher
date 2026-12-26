@@ -1149,6 +1149,17 @@ def loud_highlight(cfg, title, highlight):
     return highlight, None
 
 
+def ntfy_address(ntfy):
+    """(server, topic) from the ntfy settings."""
+    server = ntfy.get("server", "https://ntfy.sh").rstrip("/")
+    topic = str(ntfy["topic"]).strip()
+    if "/" in topic:  # a full topic URL was pasted (e.g. https://ntfy.sh/name): use it as is
+        server, topic = topic.rstrip("/").rsplit("/", 1)
+        if "://" not in server:
+            server = "https://" + server
+    return server, topic
+
+
 def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=None, error=False,
            mention=None, ring=False):
     """ring: something you can buy right now at a South African shop. It goes to ntfy at
@@ -1175,12 +1186,7 @@ def notify(cfg, title, body, url=None, urgent=False, highlight=None, cart_url=No
             headers["Priority"] = "5"  # urgent/max
         elif urgent:
             headers["Priority"] = "high"
-        server = ntfy.get("server", "https://ntfy.sh").rstrip("/")
-        topic = str(ntfy["topic"]).strip()
-        if "/" in topic:  # a full topic URL was pasted (e.g. https://ntfy.sh/name): use it as is
-            server, topic = topic.rstrip("/").rsplit("/", 1)
-            if "://" not in server:
-                server = "https://" + server
+        server, topic = ntfy_address(ntfy)
         try:
             r = requests.post(f"{server}/{topic}", data=body.encode("utf-8"),
                               headers=headers, timeout=20)
@@ -1602,40 +1608,12 @@ def sitemap_due(con, job, now):
     return datetime.fromisoformat(row[0]) < max(slots)
 
 
-def run_sitemap(cfg, job, con):
-    """Read one shop's sitemaps and start tracking every new wanted listing in them.
-    The first run only records what is there (no alerts), but does track it."""
+def take_candidates(cfg, job, con, candidates, first=False):
+    """Check, alert and start tracking the wanted links (url -> lastmod) that are new.
+    first: only track them, without checks or alerts. Returns how many were added."""
     name = job["name"]
-    started = time.time()
     defaults = {"exclude_sellers": cfg.get("exclude_sellers"), **(cfg.get("search_defaults") or {}), **job}
     delay = float(job.get("delay", 3))
-    pattern = re.compile(job.get("url_match") or SITEMAP_MATCH, re.I)
-    include = re.compile(job.get("include") or ".", re.I)
-    marker = "sitemap:" + name
-    first = con.execute("SELECT 1 FROM seen WHERE url=?", (marker,)).fetchone() is None
-    mark_run(con, marker, datetime.now())
-
-    files, total, candidates, stopped = 0, 0, {}, None
-    try:
-        index = sitemap_file(job["index"])
-        files += 1
-        is_index = b"<sitemapindex" in index[:3000]
-        children = [loc for loc, _ in sitemap_entries(index) if include.search(loc)] if is_index else []
-        for loc in children or [job["index"]]:
-            if is_index:
-                time.sleep(delay)
-                xml = sitemap_file(loc)
-                files += 1
-            else:
-                xml = index
-            for url, lastmod in sitemap_entries(xml):
-                total += 1
-                if pattern.search(url):
-                    candidates.setdefault(url, lastmod)
-    except Exception as e:
-        stopped = e
-        log(f"Sitemap '{name}': stopped after {files} files: {e}")
-
     known = {u for (u,) in con.execute("SELECT url FROM seen WHERE search=?", (name,))}
     watched = watched_keys(cfg, con, name)
     added = 0
@@ -1684,6 +1662,43 @@ def run_sitemap(cfg, job, con):
         if res.price is not None or res.in_stock is not None:
             prev = con.execute("SELECT * FROM state WHERE url=?", (url,)).fetchone()
             save(con, cfg, {"url": url, "name": label, "highlight": name}, url, name, res, prev)
+    return added
+
+
+def run_sitemap(cfg, job, con):
+    """Read one shop's sitemaps and start tracking every new wanted listing in them.
+    The first run only records what is there (no alerts), but does track it."""
+    name = job["name"]
+    started = time.time()
+    delay = float(job.get("delay", 3))
+    pattern = re.compile(job.get("url_match") or SITEMAP_MATCH, re.I)
+    include = re.compile(job.get("include") or ".", re.I)
+    marker = "sitemap:" + name
+    first = con.execute("SELECT 1 FROM seen WHERE url=?", (marker,)).fetchone() is None
+    mark_run(con, marker, datetime.now())
+
+    files, total, candidates, stopped = 0, 0, {}, None
+    try:
+        index = sitemap_file(job["index"])
+        files += 1
+        is_index = b"<sitemapindex" in index[:3000]
+        children = [loc for loc, _ in sitemap_entries(index) if include.search(loc)] if is_index else []
+        for loc in children or [job["index"]]:
+            if is_index:
+                time.sleep(delay)
+                xml = sitemap_file(loc)
+                files += 1
+            else:
+                xml = index
+            for url, lastmod in sitemap_entries(xml):
+                total += 1
+                if pattern.search(url):
+                    candidates.setdefault(url, lastmod)
+    except Exception as e:
+        stopped = e
+        log(f"Sitemap '{name}': stopped after {files} files: {e}")
+
+    added = take_candidates(cfg, job, con, candidates, first)
     if first and not stopped:
         con.execute("INSERT OR IGNORE INTO seen (url, search, first_seen) VALUES (?,?,?)",
                     (marker, name, datetime.now().isoformat(timespec="seconds")))
@@ -1749,6 +1764,90 @@ def sitemap_changes(cfg, job, con):
     return changed
 
 
+PHONE_QUIET_HOURS = 36  # two scans a day, so this is about two missed in a row
+
+
+def phone_heard(con, job):
+    """When the phone scan last finished, or None if it never has."""
+    row = con.execute("SELECT last_run FROM runs WHERE key=?", ("phone-scan:" + job["name"],)).fetchone()
+    return datetime.fromisoformat(row[0]) if row else None
+
+
+def phone_scan_inbox(cfg, job, con, now):
+    """Take in what tools/phone_scan.sh sent from Riv's phone, for a shop that refuses the scan
+    from here. The phone posts to the ntfy topic "<alert topic>-scan", one message or more:
+    "takealot-scan ok files=.. links=..", then one link per line. ntfy keeps messages 12 hours and
+    links already known are skipped, so rereading them is harmless and retries a failed check."""
+    name, key = job["name"], "phone-scan:" + job["name"]
+    ntfy = cfg.get("ntfy") or {}
+    if not ntfy.get("topic") or "CHANGE-ME" in ntfy["topic"]:
+        return
+    server, topic = ntfy_address(ntfy)
+    # The address holds the private topic, so errors are logged without it.
+    try:
+        r = requests.get(f"{server}/{topic}-scan/json", params={"poll": 1, "since": "12h"}, timeout=30)
+        lines = r.text.splitlines() if r.ok else []
+        if not r.ok:
+            log(f"Phone scan inbox: HTTP {r.status_code}")
+    except requests.RequestException as e:
+        log(f"Phone scan inbox: {type(e).__name__}")
+        lines = []
+
+    host = urlparse(job["index"]).netloc
+    pattern = re.compile(job.get("url_match") or SITEMAP_MATCH, re.I)
+    last_seen = con.execute("SELECT last_run FROM runs WHERE key=?", (key + ":message",)).fetchone()
+    last_seen = datetime.fromisoformat(last_seen[0]) if last_seen else None
+    newest, candidates = last_seen, {}
+    for line in lines:
+        try:
+            m = json.loads(line)
+            text = str(m.get("message") or "")
+            at = datetime.fromtimestamp(m["time"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if m.get("event") != "message" or not text.startswith("takealot-scan "):
+            continue
+        head, *links = text.splitlines()
+        for link in links:
+            link = html.unescape(link.strip())
+            p = urlparse(link)
+            if p.scheme == "https" and p.netloc == host and re.search(r"PLID\d+", link, re.I) and pattern.search(link):
+                candidates.setdefault(link, "")
+        if last_seen and at <= last_seen:
+            continue
+        newest = max(newest or at, at)
+        log(f"Phone scan: {head.removeprefix('takealot-scan ')[:80]}, {len(links)} links sent")
+        status = head.split()[1]
+        if status == "ok":
+            mark_run(con, key, at)
+            con.execute("DELETE FROM runs WHERE key=?", (key + ":quiet",))
+            con.execute("INSERT OR IGNORE INTO seen (url, search, first_seen) VALUES (?,?,?)",
+                        ("sitemap:" + name, name, at.isoformat(timespec="seconds")))
+        elif status == "hello":
+            notify(cfg, "Phone scan connected",
+                   "Your phone reached the cloud watcher. New hidden Takealot listings it finds will alert as usual.")
+        elif status == "refused":
+            notify(cfg, "Takealot refused the phone scan",
+                   "The phone tries again in 6 hours. If this keeps happening, try the other of Wi-Fi and mobile data.",
+                   error=True)
+    if newest and newest != last_seen:
+        mark_run(con, key + ":message", newest)
+    if candidates:
+        added = take_candidates(cfg, job, con, dict(list(candidates.items())[:100]))
+        con.commit()
+        if added:
+            log(f"Phone scan: {added} newly tracked")
+
+    heard = phone_heard(con, job)
+    quiet = con.execute("SELECT 1 FROM runs WHERE key=?", (key + ":quiet",)).fetchone()
+    if heard and not quiet and now - heard > timedelta(hours=PHONE_QUIET_HOURS):
+        mark_run(con, key + ":quiet", now)
+        log(f"Phone scan: nothing since {heard:%d %b %H:%M}")
+        notify(cfg, "Phone scan has gone quiet",
+               f"The last Takealot scan from your phone finished {heard:%d %b at %H:%M}. "
+               "Open Termux and run: bash ~/scan.sh now", error=True)
+
+
 def sitemap_lane(stop):
     """Runs each `sitemaps:` job when it's due, in a thread of its own (a scan takes minutes),
     and the light `changes_every` check in between."""
@@ -1761,7 +1860,15 @@ def sitemap_lane(stop):
                 if not (job and job.get("name")) or job.get("paused"):
                     continue
                 now = datetime.now()
-                if sitemap_due(con, job, now):
+                heard = None
+                if job.get("phone_scan"):
+                    key = "phone-inbox:" + job["name"]
+                    if is_due(con, key, {"every": "10m"}, {}, now):
+                        mark_run(con, key, now)
+                        phone_scan_inbox(cfg, job, con, now)
+                    heard = phone_heard(con, job)
+                # While the phone scans this shop, don't also knock from here.
+                if not (heard and now - heard < timedelta(hours=PHONE_QUIET_HOURS)) and sitemap_due(con, job, now):
                     run_sitemap(cfg, job, con)
                 key = "sitemap-changes:" + job["name"]
                 if job.get("changes_every") and is_due(con, key, {"every": job["changes_every"]}, {}, now):
