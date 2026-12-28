@@ -9,10 +9,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        dates: ["2027-03-06 2027-03-27", "2027-04-17 2027-05-08", "2027-05-15 2027-06-05", "2027-06-12 2027-07-03", "2027-07-03 2027-07-24"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install fast-flights==3.1.0
-      - run: python -u tools/flight_source_test.py
+      - run: pip install fast-flights==3.1.0 typing_extensions
+      - run: python -u tools/flight_source_test.py ${{ matrix.dates }}

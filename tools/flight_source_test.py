@@ -1,5 +1,5 @@
 """One-off check: can GitHub's servers read Google Flights? Prints fares, saves nothing."""
-import collections, random, time
+import collections, random, sys, time
 from fast_flights import FlightQuery as F, Passengers, create_query, fetch_flights_html
 from fast_flights.parser import parse
 
@@ -28,8 +28,7 @@ def ask(label, legs, trip):
     return res[0].price if res else None
 
 
-for out, back in [("2027-03-06", "2027-03-27"), ("2027-04-17", "2027-05-08"), ("2027-05-15", "2027-06-05"),
-                  ("2027-06-12", "2027-07-03"), ("2027-07-03", "2027-07-24")]:
+for out, back in [sys.argv[1:3]]:
     print(f"\n=== {out} to {back} ===")
     for t in ("HND", "NRT"):
         ask(f"return JNB-{t}", [("JNB", t, out), (t, "JNB", back)], "round-trip")
